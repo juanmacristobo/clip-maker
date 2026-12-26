@@ -179,8 +179,11 @@ function textLines(g, lines, y, size, font, W, border) {
   g.font = font; g.textAlign = "center"; g.textBaseline = "middle"; g.lineJoin = "round"; g.lineWidth = border * 2; g.strokeStyle = "#000"; g.fillStyle = "#fff";
   lines.forEach((l, i) => { g.strokeText(l, W / 2, y + i * size); g.fillText(l, W / 2, y + i * size); });
 }
+// En minúscula y sin puntuación, salvo "?". Igual que `plain` en subtitles.py.
+const plain = text => text.toLowerCase().replace(/(?<=[\p{L}\p{N}])[-–—](?=[\p{L}\p{N}])/gu, " ")
+  .replace(/(?!(?<=\p{N})[.,:](?=\p{N}))[^\p{L}\p{N}\p{M}\s?*%$€&+@#/°]/gu, "").replace(/\s+/g, " ").trim();
 function paintWords(g, t, now, W, k) {
-  const s = look.style, size = look.sizes[s.size], max = Math.floor(20 * 84 / size * (s.upper ? .85 : 1)), groups = [];
+  const s = look.style, size = look.sizes[s.size], max = Math.floor(20 * 84 / size), groups = [];
   for (const seg of project.segments) {
     if (seg.end < t.start || seg.start > t.end) continue;
     seg.words.forEach((w, i) => {
@@ -194,10 +197,10 @@ function paintWords(g, t, now, W, k) {
   if (at < 0) return;
   const words = groups[at], spoken = words.findLastIndex(w => now >= w.start);
   g.font = fontFor(g, s.font, size * k, THIN.includes(s.font) ? "700 " : ""); g.textAlign = "left"; g.textBaseline = "middle"; g.lineJoin = "round"; g.lineWidth = 14 * k; g.strokeStyle = "#000";
-  const parts = words.map(w => { const x = w.text.replace(/[.,;:]+$/, ""); return s.upper ? x.toUpperCase() : x; }), gap = g.measureText(" ").width;
+  const parts = words.map(w => plain(w.text)), gap = g.measureText(" ").width;
   // En dos renglones si no entra, igual que en el video
   const lines = [[]]; let width = 0;
-  parts.forEach((p, i) => { const n = g.measureText(p).width; if (width && width + gap + n > W - 180 * k) { lines.push([]); width = 0; } lines.at(-1).push([p, i, n]); width += (width ? gap : 0) + n; });
+  parts.forEach((p, i) => { if (!p) return; const n = g.measureText(p).width; if (width && width + gap + n > W - 180 * k) { lines.push([]); width = 0; } lines.at(-1).push([p, i, n]); width += (width ? gap : 0) + n; });
   lines.forEach((line, row) => {
     let x = (W - line.reduce((n, p) => n + p[2], 0) - gap * (line.length - 1)) / 2; const y = (look.positions[s.position] + (row - (lines.length - 1) / 2) * size) * k;
     for (const [p, i, n] of line) { g.strokeText(p, x, y); g.fillStyle = i === spoken ? s.highlight : s.color; g.fillText(p, x, y); x += n + gap; }

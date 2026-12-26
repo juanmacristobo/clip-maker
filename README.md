@@ -24,10 +24,11 @@ hashtags para publicarlo.
 
 - **Encuadre:** si hay una persona, la sigue en pantalla completa. Si hay varias separadas, muestra a todas
   sobre un fondo desenfocado. Si no hay caras, usa un cuadro más ancho para no perder lo que se ve.
-- **Subtítulos:** en español, con la palabra que se está diciendo resaltada. Los colores, la tipografía, el tamaño y
+- **Subtítulos:** en español, con la palabra que se está diciendo resaltada. Van en minúscula y sin puntuación,
+  salvo el signo «?». Los colores, la tipografía, el tamaño y
   la posición se eligen en la pantalla de inicio.
-- **Tarjeta final** de 2 segundos con el texto que quieras, como «vlog completo en mi canal». Si el short ya llega a
-  40 segundos, el texto va sobre el final. Se apaga en general o por short.
+- **Tarjeta final** de 2 segundos con el texto que quieras, como «vlog completo en mi canal». Podés sumarle
+  tu foto de perfil, que queda guardada solo en tu PC. Si el short ya llega a 40 segundos, va sobre el final. Se apaga en general o por short.
 - **Título** chico al inicio, **zooms** en comienzos de frase y **cortes de silencio**. Se apagan por short.
 - **Palabras censuradas:** corta un pedacito del audio de las palabras que pueden traer problemas en TikTok y
   las tapa a medias en los subtítulos y el título (`p*to`). Se entienden, pero no se escuchan enteras. TikTok no publica una lista oficial: la inicial es orientativa y se edita en la

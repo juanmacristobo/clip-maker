@@ -203,8 +203,39 @@ def silence_words(audio: np.ndarray, words: list[dict], hits: set[int]) -> np.nd
     return out
 
 
+def photo_place(position: str, card: bool) -> tuple[int, int]:
+    """Altura del centro y radio de la foto. Sobre el final del short, donde no tape los subtítulos."""
+    return (760, 190) if card else ({"arriba": 940, "centro": 380, "abajo": 640}[position], 150)
+
+
+def load_photo(file: Path, radius: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """La foto redonda con un borde blanco, y cuánto tapa cada punto (0 a 1)."""
+    try:
+        image = cv2.imdecode(np.frombuffer(file.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    except (OSError, cv2.error):
+        return None
+    if image is None:
+        return None
+    inner = radius - 8
+    y, x = np.mgrid[-radius:radius, -radius:radius] + 0.5
+    away = np.hypot(x, y)
+    face = np.full((2 * radius, 2 * radius, 3), 255, np.float32)
+    face[8:-8, 8:-8] = cv2.resize(image, (2 * inner, 2 * inner), interpolation=cv2.INTER_AREA)
+    ring = np.clip(away - inner + 0.5, 0, 1)[..., None]
+    return (face * (1 - ring) + 255 * ring).astype(np.float32), np.clip(radius - away + 0.5, 0, 1)[..., None].astype(np.float32)
+
+
+def put_photo(picture: np.ndarray, photo: tuple[np.ndarray, np.ndarray], center: int, strength: float = 1) -> np.ndarray:
+    face, cover = photo
+    radius, out = len(face) // 2, picture.copy()
+    spot = out[center - radius:center + radius, OUT_W // 2 - radius:OUT_W // 2 + radius]
+    cover = cover * min(1.0, max(0.0, strength))
+    spot[:] = np.clip(spot * (1 - cover) + face * cover + 0.5, 0, 255).astype(np.uint8)
+    return out
+
+
 def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, style: dict,
-           rules: list | None = None,
+           rules: list | None = None, photo_file: Path | None = None,
            on_progress: Callable[[float], None] = lambda _: None) -> dict:
     """`words` con tiempos del vlog. Escribe el short en `out` y devuelve datos del resultado."""
     fps, start, length = info["fps"], clip["start"], clip["end"] - clip["start"]
@@ -225,10 +256,16 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, st
     timed = map_words(local, ranges, fps)
 
     # Tarjeta final: se suma después del momento si entra en el máximo. Si no, el texto va sobre el final.
-    end, card = None, 0
-    if clip.get("end_card", True) and style.get("end_on") and style.get("end_text", "").strip():
+    end, card, photo, center, top = None, 0, None, 0, None
+    has_photo = bool(photo_file and photo_file.is_file())
+    if clip.get("end_card", True) and style.get("end_on") and (style.get("end_text", "").strip() or has_photo):
         card = round(END_CARD * fps) if total / fps + END_CARD <= MAX_CLIP else 0
         end = (style["end_text"], total / fps if card else max(0.0, total / fps - END_CARD), (total + card) / fps)
+        if has_photo:
+            center, radius = photo_place(style.get("position", "abajo"), bool(card))
+            photo = load_photo(photo_file, radius)
+            top = center + radius + 45 if photo else None
+    fade = max(1.0, fps * 0.2)  # aparece junto con el texto
 
     aspect = info["width"] / info["height"]
     small = (round(360 * aspect) // 2 * 2, 360)
@@ -242,7 +279,7 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, st
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_name:
         tmp = Path(tmp_name)
-        (tmp / "s.ass").write_text(build_ass(timed, title, total / fps, style, end), encoding="utf-8")
+        (tmp / "s.ass").write_text(build_ass(timed, title, total / fps, style, end, top), encoding="utf-8")
         _write_audio(audio, ranges, fps, tmp / "a.wav", card / fps)
         log = open(tmp / "log.txt", "w+b")
         proc = subprocess.Popen(
@@ -260,14 +297,16 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, st
                 while n + 1 < len(shots) and i >= shots[n].last:
                     n += 1
                 picture = compose(frame, shots[n], i, float(zoom[i]))
-                proc.stdin.write(picture.tobytes())
+                shown = i - round(end[1] * fps) if photo and not card else -1
+                proc.stdin.write((put_photo(picture, photo, center, (shown + 1) / fade) if shown >= 0 else picture).tobytes())
                 if i % 10 == 0:
                     on_progress(0.25 + 0.73 * i / total)
             if card:
                 back = cv2.GaussianBlur(cv2.resize(picture, (OUT_W // 8, OUT_H // 8), interpolation=cv2.INTER_AREA), (0, 0), 5)
-                back = cv2.convertScaleAbs(cv2.resize(back, (OUT_W, OUT_H)), alpha=0.45).tobytes()
-                for _ in range(card):
-                    proc.stdin.write(back)
+                back = cv2.convertScaleAbs(cv2.resize(back, (OUT_W, OUT_H)), alpha=0.45)
+                full = put_photo(back, photo, center) if photo else back
+                for k in range(card):
+                    proc.stdin.write((put_photo(back, photo, center, (k + 1) / fade) if photo and k < fade else full).tobytes())
             proc.stdin.close()
             failed = proc.wait() != 0
         except OSError:

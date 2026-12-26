@@ -1,6 +1,7 @@
 """Lo que la app recuerda entre vlogs: el estilo de los subtítulos, la tarjeta final y el gusto de quien edita."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -8,11 +9,14 @@ import threading
 import time
 from pathlib import Path
 
+import cv2
+import numpy as np
+
 FONTS = ["Segoe UI Black", "Arial Black", "Impact", "Verdana", "Comic Sans MS", "Georgia"]
 SIZES = {"chico": 68, "normal": 84, "grande": 102}
 POSITIONS = {"arriba": 620, "centro": 1060, "abajo": 1390}  # altura en un video de 1920
 DEFAULT = {"highlight": "#ffe500", "color": "#ffffff", "font": FONTS[0], "size": "normal", "position": "abajo",
-           "upper": False, "end_on": True, "end_text": "vlog completo en mi canal"}
+           "end_on": True, "end_text": "vlog completo en mi canal"}
 
 
 def _read(file: Path, kind: type):
@@ -32,6 +36,7 @@ def _write(file: Path, data) -> None:
 class Style:
     def __init__(self, folder: Path, font: str):
         self.file = folder / "estilo.json"
+        self.photo = folder / "foto.png"  # la foto de la tarjeta final, solo en esta PC
         self.fonts = FONTS if font in FONTS else [font, *FONTS]
         self.base = DEFAULT | {"font": font}
 
@@ -50,6 +55,28 @@ class Style:
         new["end_text"] = " ".join(new["end_text"].split())
         _write(self.file, new)
         return new
+
+    def save_photo(self, data: bytes) -> None:
+        """Guarda una copia cuadrada y chica. La imagen original no se toca."""
+        image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
+        if image is None:
+            raise ValueError("No pude abrir esa imagen. Probá con una JPG o PNG.")
+        side = min(image.shape[:2])
+        top, left = (image.shape[0] - side) // 2, (image.shape[1] - side) // 2
+        image = cv2.resize(image[top:top + side, left:left + side], (480, 480), interpolation=cv2.INTER_AREA)
+        tmp = self.photo.with_suffix(".tmp")
+        tmp.write_bytes(cv2.imencode(".png", image)[1].tobytes())
+        os.replace(tmp, self.photo)
+
+    def remove_photo(self) -> None:
+        self.photo.unlink(missing_ok=True)
+
+    def photo_id(self) -> str:
+        """Cambia cuando cambia la foto. Vacío si no hay."""
+        try:
+            return hashlib.sha1(self.photo.read_bytes()).hexdigest()[:12]
+        except OSError:
+            return ""
 
 
 class Taste:

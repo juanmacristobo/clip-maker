@@ -1,6 +1,7 @@
 """Arma los subtítulos (formato ASS) con la palabra que se está diciendo resaltada."""
 from __future__ import annotations
 
+import re
 import textwrap
 
 from app.prefs import DEFAULT, POSITIONS, SIZES
@@ -35,6 +36,13 @@ def clean(text: str) -> str:
     return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ").strip()
 
 
+def plain(text: str) -> str:
+    """Como se ve en el video: en minúscula y sin puntuación, salvo "?". Quedan los asteriscos de las palabras
+    censuradas, los signos como % o $ y los separadores de un número (10:30, 3,5)."""
+    text = re.sub(r"(?<=\w)[-–—](?=\w)", " ", text.lower())
+    return " ".join(re.sub(r"(?!(?<=\d)[.,:](?=\d))[^\w\s?*%$€&+@#/°]|_", "", text).split())
+
+
 def group_words(words: list[dict], max_words: int = 4, max_chars: int = 20) -> list[list[dict]]:
     """Junta las palabras en grupos cortos, cortando en las pausas y al final de cada frase."""
     groups: list[list[dict]] = []
@@ -56,8 +64,9 @@ def ass_color(value: str) -> str:
 
 
 def build_ass(words: list[dict], title: str, duration: float, style: dict | None = None,
-              end: tuple[str, float, float] | None = None) -> str:
-    """`duration` es lo que dura el vlog en el short. `end` es (texto, desde, hasta) de la tarjeta final."""
+              end: tuple[str, float, float] | None = None, end_top: int | None = None) -> str:
+    """`duration` es lo que dura el vlog en el short. `end` es (texto, desde, hasta) de la tarjeta final.
+    Con `end_top`, ese texto empieza a esa altura y crece hacia abajo, para dejarle lugar a la foto."""
     style = DEFAULT | (style or {})
     size, y = SIZES[style["size"]], POSITIONS[style["position"]]
     bright, normal = ass_color(style["highlight"]), ass_color(style["color"])
@@ -65,11 +74,12 @@ def build_ass(words: list[dict], title: str, duration: float, style: dict | None
     if end:
         lines = r"\N".join(textwrap.wrap(clean(end[0]), 18)[:4])
         middle = 960 if end[1] >= duration or style["position"] != "centro" else 620
-        events.append(f"Dialogue: 2,{stamp(end[1])},{stamp(end[2])},Final,,0,0,0,,{{\\pos(540,{middle})\\fad(200,0)}}{lines}")
+        place = f"\\pos(540,{middle})" if end_top is None else f"\\an8\\pos(540,{end_top})"
+        events.append(f"Dialogue: 2,{stamp(end[1])},{stamp(end[2])},Final,,0,0,0,,{{{place}\\fad(200,0)}}{lines}")
     if title.strip():
         lines = r"\N".join(textwrap.wrap(clean(title), 28)[:2])
         events.append(f"Dialogue: 1,{stamp(0)},{stamp(min(3.5, duration))},Titulo,,0,0,0,,{{\\fad(250,350)}}{lines}")
-    groups = group_words(words, max_chars=int(20 * 84 / size * (0.85 if style["upper"] else 1)))
+    groups = group_words(words, max_chars=int(20 * 84 / size))
     for g, group in enumerate(groups):
         limit = groups[g + 1][0]["start"] if g + 1 < len(groups) else duration
         for i, word in enumerate(group):
@@ -79,10 +89,13 @@ def build_ass(words: list[dict], title: str, duration: float, style: dict | None
                 continue
             parts = []
             for j, other in enumerate(group):
-                text = clean(other["text"]).rstrip(".,;:")
-                text = text.upper() if style["upper"] else text
+                text = plain(other["text"])
+                if not text:  # era solo un signo
+                    continue
                 parts.append(f"{{\\c{bright}\\fscx107\\fscy107}}{text}{{\\c{normal}\\fscx100\\fscy100}}" if i == j else text)
 
+            if not parts:
+                continue
             events.append(f"Dialogue: 0,{stamp(start)},{stamp(end)},Sub,,0,0,0,,{{\\pos(540,{y})}}{' '.join(parts)}")
     return HEADER.format(font=style["font"], size=size, color=normal.rstrip("&"),
                          bold=-1 if style["font"] in THIN else 0) + "\n".join(events) + "\n"

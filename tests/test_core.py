@@ -60,7 +60,7 @@ def test_subtitles_highlight_one_word_and_escape():
     ass = subtitles.build_ass(words, "un título", 2)
     lines = [x for x in ass.splitlines() if ",Sub," in x and x.startswith("Dialogue")]
     assert len(lines) == 2 and all(x.count("&H0000E5FF&") == 1 for x in lines)
-    assert "(mundo)" in ass and "un título" in ass
+    assert "}mundo{" in ass and "un título" in ass
 
 
 def test_retime_keeps_times():
@@ -210,9 +210,9 @@ def test_texts_are_cleaned():
 def test_style_changes_subtitles(client):
     assert client.post("/api/style", json={"font": "Inventada"}).status_code == 400
     assert client.post("/api/style", json={"color": "rojo"}).status_code == 400
-    style = client.post("/api/style", json={"highlight": "#112233", "upper": True, "position": "arriba", "size": "grande"}).json()
+    style = client.post("/api/style", json={"highlight": "#112233", "position": "arriba", "size": "grande"}).json()
     ass = subtitles.build_ass([{"start": 0, "end": 1, "text": "hola"}], "", 2, style, ("vlog completo", 2, 4))
-    assert "&H00332211&" in ass and "HOLA" in ass and "pos(540,620)" in ass and ",102," in ass
+    assert "&H00332211&" in ass and "pos(540,620)" in ass and ",102," in ass
     assert "0:00:02.00,0:00:04.00,Final" in ass and "pos(540,960)" in ass
     assert client.get("/api/style").json()["style"] == style
 
@@ -411,3 +411,42 @@ def test_listening_again_only_adds(client, monkeypatch):
     store._listen_again(pid)
     got = client.get(base).json()
     assert len(got["segments"]) == 3 and "sin placa" in got["note"] and got["gaps"] and got["status"] == "listo"
+
+
+def test_photo_for_the_end_card(client):
+    import cv2
+    store, pid = ready_project(client)
+    clip = store.add_clip(pid, 0)
+    assert client.get("/api/style").json()["photo"] == ""
+    assert client.get("/api/style/photo").status_code == 404
+    before = store.fingerprint(pid, clip)
+    assert client.post("/api/style/photo", content=b"no es una imagen").status_code == 400
+    assert client.post("/api/style/photo", content=b"").status_code == 400
+    assert client.post("/api/style/photo", content=b"x" * (20 * 1024 * 1024 + 1)).status_code == 413
+    wide = np.zeros((300, 700, 3), np.uint8)
+    wide[:, 200:500] = (0, 0, 255)  # el centro, en rojo
+    got = client.post("/api/style/photo", content=cv2.imencode(".jpg", wide)[1].tobytes()).json()["photo"]
+    assert got and client.get("/api/style").json()["photo"] == got
+    saved = cv2.imread(str(store.style.photo))
+    assert saved.shape == (480, 480, 3) and saved[240, 10, 2] > 200
+    assert store.fingerprint(pid, clip) != before  # avisa que el short se puede actualizar
+
+    photo = render.load_photo(store.style.photo, 150)
+    picture = render.put_photo(np.zeros((1920, 1080, 3), np.uint8), photo, 640)
+    assert picture[640, 540, 2] > 200 and picture[640, 540, 1] < 30      # la foto
+    assert picture[640 - 147, 540].min() > 240                          # el borde blanco
+    assert not picture[640 - 140, 540 - 140].any()                      # afuera del círculo no toca nada
+    ass = subtitles.build_ass([], "", 2, None, ("vlog completo", 2, 4), 995)
+    assert "\\an8\\pos(540,995)" in ass
+
+    client.post("/api/style/photo/remove")
+    assert store.fingerprint(pid, clip) == before and render.load_photo(store.style.photo, 150) is None
+
+
+def test_subtitles_are_plain():
+    cases = {"¿Qué": "qué", "Hola,": "hola", "hacés?": "hacés?", "¡No!": "no", "«Ñandú»...": "ñandú", "P*to.": "p*to",
+             "10:30,": "10:30", "3,5": "3,5", "50%": "50%", "ex-novio": "ex novio", "—": "", "...": "", "{mundo}": "mundo"}
+    assert {k: subtitles.plain(k) for k in cases} == cases
+    words = [{"start": 0, "end": 1, "text": "¿Venís"}, {"start": 1, "end": 2, "text": "Vos?"}, {"start": 2, "end": 3, "text": "—"}]
+    ass = subtitles.build_ass(words, "El Título, igual.", 3)
+    assert "venís" in ass and "vos?" in ass and "¿" not in ass and "El Título, igual." in ass

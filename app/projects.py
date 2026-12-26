@@ -449,6 +449,9 @@ class Store:
         """Resume todo lo que cambia el video, para avisar si quedaron cambios sin aplicar."""
         keys = ("start", "end", "title", "zoom", "cut_silence", "show_title", "mute", "end_card")
         data = [[clip.get(k, True) for k in keys], self.clip_text(pid, clip), self.style.read(), self.word_list()]
+        photo = self.style.photo_id()
+        if photo and data[2]["end_on"] and clip.get("end_card", True):
+            data.append(photo)  # solo si hay foto, para no marcar como cambiados los shorts de antes
         return hashlib.sha1(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
     def changed(self, pid: str) -> list[str]:
@@ -465,7 +468,7 @@ class Store:
         try:
             out = render.free_name(self.cfg.output_dir, clip["title"] or project["title"], old)
             result = render.render(Path(project["source"]), project["info"], dict(clip), words, out, self.style.read(),
-                                   mute.parse(self.word_list()),
+                                   mute.parse(self.word_list()), self.style.photo,
                                    lambda p: self.update_clip(pid, cid, persist=False, progress=p))
             # Recién con el video nuevo terminado se saca el anterior
             out, leftover = Path(result["file"]), ""

@@ -10,7 +10,7 @@ import webbrowser
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -42,13 +42,15 @@ class Links(BaseModel):
     text: str = Field(max_length=10000)
 
 
+MAX_PHOTO = 20 * 1024 * 1024
+
+
 class StyleEdit(BaseModel):
     highlight: str | None = Field(None, max_length=7)
     color: str | None = Field(None, max_length=7)
     font: str | None = Field(None, max_length=60)
     size: str | None = None
     position: str | None = None
-    upper: bool | None = None
     end_on: bool | None = None
     end_text: str | None = Field(None, max_length=70)
 
@@ -284,7 +286,8 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
 
     @app.get("/api/style")
     def style():
-        return {"style": store.style.read(), "fonts": store.style.fonts, "sizes": SIZES, "positions": POSITIONS}
+        return {"style": store.style.read(), "fonts": store.style.fonts, "sizes": SIZES, "positions": POSITIONS,
+                "photo": store.style.photo_id()}
 
     @app.post("/api/style")
     def save_style(body: StyleEdit):
@@ -292,6 +295,30 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
             return store.style.save(body.model_dump(exclude_none=True))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/style/photo")
+    def photo():
+        if not store.style.photo.is_file():
+            raise HTTPException(404, "Todavía no elegiste una foto.")
+        return FileResponse(store.style.photo, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/style/photo")
+    async def save_photo(request: Request):
+        data = bytearray()
+        async for piece in request.stream():
+            data += piece
+            if len(data) > MAX_PHOTO:
+                raise HTTPException(413, "Esa imagen es muy pesada. Probá con una de menos de 20 MB.")
+        try:
+            store.style.save_photo(bytes(data))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"photo": store.style.photo_id()}
+
+    @app.post("/api/style/photo/remove")
+    def remove_photo():
+        store.style.remove_photo()
+        return {"photo": ""}
 
     @app.post("/api/taste/forget")
     def forget_taste():

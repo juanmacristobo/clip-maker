@@ -96,23 +96,39 @@ function styleSettings() {
   const word = t => h("span", {}, t), sample = h("p", { className: "sample" }, word("así se van"), " ", word("a ver"));
   const paint = () => {
     const [a, b] = sample.querySelectorAll("span");
-    Object.assign(sample.style, { fontFamily: `"${s.font}"`, fontSize: look.sizes[s.size] / 2.6 + "px", fontWeight: THIN.includes(s.font) ? 700 : 400, textTransform: s.upper ? "uppercase" : "none" });
+    Object.assign(sample.style, { fontFamily: `"${s.font}"`, fontSize: look.sizes[s.size] / 2.6 + "px", fontWeight: THIN.includes(s.font) ? 700 : 400 });
     a.style.color = s.color; b.style.color = s.highlight;
   };
-  const set = (key, value) => act(async e => { s[key] = value(e.target); paint(); look.style = await api("style", { [key]: s[key] }); Object.assign(s, look.style); });
+  const set = (key, value) => act(async e => { s[key] = value(e.target); paint(); paintCard(); look.style = await api("style", { [key]: s[key] }); Object.assign(s, look.style); });
   const color = (key, label) => h("label", { className: "field" }, label, h("input", { type: "color", value: s[key], onchange: set(key, t => t.value) }));
   const pick = (key, label, options) => { const el = h("select", { onchange: set(key, t => t.value) }, options.map(([v, t]) => h("option", { value: v }, t))); el.value = s[key]; return h("label", { className: "field" }, label, el); };
   const check = (key, label) => h("label", { className: "check" }, h("input", { type: "checkbox", checked: s[key], onchange: set(key, t => t.checked) }), label);
-  paint();
+  // Foto de la tarjeta final. Con la app sin reiniciar todavía no existe, y no se muestra.
+  const card = h("div", { className: "endcard", role: "img", "aria-label": "Así se ve la tarjeta final" }), buttons = h("div", { className: "row" });
+  const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true, onchange: act(async () => {
+    const chosen = file.files[0]; file.value = ""; if (!chosen) return;
+    const res = await fetch("/api/style/photo", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: chosen }), data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || "No pude guardar la foto. Probá de nuevo.");
+    look.photo = data.photo; paintCard(); toast("Foto guardada.");
+  }) });
+  function paintCard() {
+    card.hidden = !s.end_on || !(look.photo || s.end_text.trim());
+    card.style.fontFamily = `"${s.font}"`;
+    card.replaceChildren(...[look.photo ? h("img", { src: "/api/style/photo?" + look.photo, alt: "" }) : null, h("span", {}, s.end_text)].filter(Boolean));
+    buttons.replaceChildren(...[h("button", { onclick: () => file.click() }, look.photo ? "Cambiar la foto" : "Elegir foto de perfil"),
+      look.photo ? h("button", { onclick: act(async () => { look.photo = (await api("style/photo/remove", {})).photo; paintCard(); }) }, "Sacar la foto") : null].filter(Boolean));
+  }
+  paint(); paintCard();
   return h("details", { open: openCards.has("style"), ontoggle: e => e.target.open ? openCards.add("style") : openCards.delete("style") },
     h("summary", {}, "Estilo de los subtítulos y tarjeta final"),
-    h("p", { className: "muted small" }, "Se guarda solo y vale para los shorts que generes desde ahora."), sample,
+    h("p", { className: "muted small" }, "Se guarda solo y vale para los shorts que generes desde ahora. Los subtítulos van en minúscula y sin puntuación, salvo el signo «?»."), sample,
     h("div", { className: "options" }, color("highlight", "Palabra que se dice"), color("color", "Resto del texto"),
       pick("font", "Tipografía", look.fonts.map(f => [f, f])), pick("size", "Tamaño", [["chico", "Chico"], ["normal", "Normal"], ["grande", "Grande"]]),
       pick("position", "Posición", [["arriba", "Arriba"], ["centro", "Centro"], ["abajo", "Abajo"]])),
-    check("upper", "Todo en mayúsculas"), h("div", { style: "margin-top:14px" }, check("end_on", "Agregar tarjeta final de 2 segundos")),
+    h("div", { style: "margin-top:14px" }, check("end_on", "Agregar tarjeta final de 2 segundos")),
     h("label", { className: "field" }, "Texto de la tarjeta", h("input", { type: "text", maxLength: 70, value: s.end_text, onchange: set("end_text", t => t.value) })),
-    h("p", { className: "muted small" }, "Si el short ya llega a 40 segundos, el texto aparece sobre el final en vez de sumar tiempo. También se puede apagar en cada short."));
+    look.photo === undefined ? null : [file, buttons, card],
+    h("p", { className: "muted small" }, "Si el short ya llega a 40 segundos, la tarjeta aparece sobre el final en vez de sumar tiempo. También se puede apagar en cada short."));
 }
 function tasteSettings() {
   const { liked, disliked } = state.taste;
