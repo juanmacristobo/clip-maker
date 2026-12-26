@@ -1,0 +1,130 @@
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from app import moments, render, subtitles, youtube
+from app.config import MAX_CLIP, Settings
+from app.main import create_app
+from app.reframe import OUT_H, OUT_W, Analyzer, compose
+
+
+def seg(start, end, text):
+    parts = text.split()
+    step = (end - start) / len(parts)
+    return {"start": start, "end": end, "text": text,
+            "words": [{"start": start + i * step, "end": start + (i + 1) * step, "text": t} for i, t in enumerate(parts)]}
+
+
+SEGMENTS = [seg(i * 6.0, i * 6.0 + 5, f"Frase número {i} del vlog.") for i in range(20)]
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3", "dQw4w9WgXcQ"), ("youtu.be/dQw4w9WgXcQ?si=x", "dQw4w9WgXcQ"),
+    ("https://youtube.com/live/dQw4w9WgXcQ", "dQw4w9WgXcQ"), ("https://evil.com/watch?v=dQw4w9WgXcQ", None),
+    ("https://youtube.com/@canal", None), ("hola", None)])
+def test_youtube_links(url, expected):
+    assert youtube.video_id(url) == expected
+
+
+def test_parse_answer_with_text_around():
+    text = 'Claro [acá va]:\n```json\n{"momentos":[{"desde":1,"hasta":3}]}\n```'
+    assert moments.parse_answer(text) == [{"desde": 1, "hasta": 3}]
+    with pytest.raises(ValueError):
+        moments.parse_answer("no encontré nada")
+
+
+def test_clips_respect_limits():
+    found = [{"desde": 0, "hasta": 15, "puntaje": 9}, {"desde": 2, "hasta": 4, "puntaje": 5},
+             {"desde": 12, "hasta": 15, "puntaje": "8"}, {"desde": 18, "hasta": 99, "puntaje": 10}]
+    clips = moments.to_clips(found, SEGMENTS, 120)
+    assert len(clips) == 2  # uno se pisa y otro tiene líneas que no existen
+    assert all(c["end"] - c["start"] <= MAX_CLIP for c in clips)
+
+
+def test_chunks_cover_everything():
+    chunks = moments._chunks(SEGMENTS, seconds=40, overlap=10)
+    assert {i for a, b in chunks for i in range(a, b)} == set(range(20))
+
+
+def test_basic_engine_works_without_ai():
+    assert moments.to_clips(moments.ask_basic(SEGMENTS), SEGMENTS, 120)
+
+
+def test_subtitles_highlight_one_word_and_escape():
+    words = [{"start": 0, "end": .5, "text": "Hola"}, {"start": .5, "end": 1, "text": "{mundo}."}]
+    ass = subtitles.build_ass(words, "un título", 2, "Arial")
+    lines = [x for x in ass.splitlines() if ",Sub," in x and x.startswith("Dialogue")]
+    assert len(lines) == 2 and all(x.count(subtitles.YELLOW) == 1 for x in lines)
+    assert "(mundo)" in ass and "un título" in ass
+
+
+def test_retime_keeps_times():
+    same = subtitles.retime(SEGMENTS[0], "Frase numero cero del blog.")
+    assert [w["start"] for w in same["words"]] == [w["start"] for w in SEGMENTS[0]["words"]]
+    more = subtitles.retime(SEGMENTS[0], "una frase con bastantes más palabras")
+    assert len(more["words"]) == 6 and more["words"][-1]["end"] == pytest.approx(5, abs=.01)
+
+
+def test_silence_cut_and_word_times():
+    audio = np.random.default_rng(1).normal(0, .2, (render.RATE * 6, 2)).astype(np.float32)
+    audio[render.RATE * 2:render.RATE * 4] = 0
+    words = [{"start": 0.5, "end": 1, "text": "a"}, {"start": 5, "end": 5.5, "text": "b"}]
+    quiet = render.quiet_parts(audio, words)
+    assert len(quiet) == 1 and quiet[0] == pytest.approx((2.15, 3.85), abs=.06)
+    ranges = render.keep_ranges(6, quiet, 25)
+    moved = render.map_words(words, ranges, 25)
+    assert moved[1]["start"] == pytest.approx(5 - 1.7, abs=.1)
+    # Si alguien habla bajito en ese tramo, no se corta
+    assert not render.quiet_parts(audio, words + [{"start": 2.5, "end": 3.5, "text": "susurro"}])
+
+
+@pytest.mark.parametrize("size", [(640, 360), (360, 640), (480, 360)])
+def test_vertical_output_for_any_shape(size):
+    w, h = size
+    frame = np.random.default_rng(2).integers(0, 255, (h, w, 3), np.uint8)
+    analyzer = Analyzer(w, h)
+    for _ in range(60):
+        analyzer.add(frame)
+    shots = analyzer.shots(25, w / h)
+    assert shots[0].first == 0 and shots[-1].last == 60
+    assert compose(frame, shots[0], 10, 1.1).shape == (OUT_H, OUT_W, 3)
+
+
+def test_free_name_never_overwrites(tmp_path):
+    (tmp_path / "hola qué tal.mp4").write_text("x")
+    assert render.free_name(tmp_path, "hola: ¿qué tal?").name == "hola ¿qué tal.mp4"
+    assert render.free_name(tmp_path, "hola qué tal").name == "hola qué tal (2).mp4"
+
+
+@pytest.fixture
+def client(tmp_path):
+    cfg = Settings(0, tmp_path / "data", tmp_path / "vlogs", tmp_path / "out", "x", "http://127.0.0.1:1", "x", "no-existe", "Arial")
+    app = create_app(cfg, start_worker=False)
+    return TestClient(app)
+
+
+def test_api_flow(client):
+    store = client.app.state.store
+    assert client.post("/api/projects", json={"file": "C:/no/existe.mp4"}).status_code == 400
+    assert client.post("/api/projects", json={"url": "https://evil.com"}).status_code == 400
+    pid = client.post("/api/projects", json={"url": "https://youtu.be/dQw4w9WgXcQ"}).json()["id"]
+    assert client.get(f"/api/projects/{pid}/prompt").status_code == 409
+    store.update(pid, status="listo", segments=SEGMENTS, info={"duration": 120.0}, used="pegar")
+    answer = json.dumps({"momentos": [{"desde": 0, "hasta": 4, "titulo": "t", "motivo": "m", "puntaje": 8}]})
+    assert client.post(f"/api/projects/{pid}/answer", json={"text": answer}).json() == {"count": 1}
+    clip = client.get(f"/api/projects/{pid}").json()["clips"][0]
+    base = f"/api/projects/{pid}/clips/{clip['id']}"
+    assert client.post(base, json={"end": 90}).status_code == 400
+    assert client.post(base, json={"title": "nuevo", "zoom": False}).json()["zoom"] is False
+    client.post(base + "/make", json={})
+    assert client.post(base, json={"title": "otro"}).status_code == 400
+    # Al reabrir la app, lo que quedó a medias se puede volver a aprobar
+    again = type(store)(store.cfg)
+    assert again.items[pid]["clips"][0]["status"] == "propuesto"
+
+
+def test_other_hosts_are_rejected(client):
+    assert client.get("/api/state", headers={"host": "evil.com"}).status_code == 400

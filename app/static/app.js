@@ -1,0 +1,190 @@
+"use strict";
+const view = document.getElementById("view");
+const ENGINE = { claude: "Claude, con tu suscripción", ollama: "IA de tu PC (Ollama)", basico: "Básico, sin IA", pegar: "Respuesta pegada" };
+let state = null, project = null, selected = null, timer = null, stopAt = null, lastDraw = "";
+
+// Crea un elemento. El texto siempre va como texto, nunca como HTML.
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k in el && k !== "list") el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false));
+  return el;
+}
+function toast(text) {
+  const t = document.getElementById("toast");
+  t.textContent = text; t.className = "show";
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = "", 4500);
+}
+async function api(path, body) {
+  const res = await fetch("/api/" + path, body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Algo no salió bien. Probá de nuevo.");
+  return data;
+}
+const act = fn => async e => {
+  const b = e.currentTarget; if (b?.tagName === "BUTTON") b.disabled = true;
+  try { await fn(e); } catch (err) { toast(err.message === "Failed to fetch" ? "Clip Maker está cerrado. Abrilo con iniciar.bat." : err.message); }
+  if (b) b.disabled = false;
+};
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+async function home() {
+  clearTimeout(timer); project = null; selected = null; stopAt = null; lastDraw = ""; location.hash = "";
+  state = await api("state");
+  const url = h("input", { type: "text", placeholder: "https://www.youtube.com/watch?v=…", "aria-label": "Link de YouTube" });
+  const start = body => act(async () => { location.hash = (await api("projects", body())).id; });
+  const go = start(() => ({ url: url.value }));
+  url.addEventListener("keydown", e => { if (e.key === "Enter") go(e); });
+  const path = h("input", { type: "text", placeholder: "D:\\videitos\\…\\video.mp4", "aria-label": "Ruta del archivo" });
+  view.replaceChildren(
+    h("h1", {}, "¿De qué vlog sacamos shorts?"),
+    h("p", { className: "muted" }, "Pegá un link o elegí un archivo. Te propongo momentos y vos decidís cuáles se generan."),
+    h("div", { className: "row" }, url, h("button", { className: "primary", onclick: go }, "Usar este link")),
+    h("h2", {}, "Vlogs en tu carpeta"),
+    h("p", { className: "muted small" }, state.vlogs_dir),
+    state.files.length ? h("div", { className: "list" }, state.files.map(f =>
+      h("button", { className: "item", onclick: start(() => ({ file: f.path })) },
+        h("span", {}, f.name), h("span", { className: "muted small" }, f.mb > 999 ? `${(f.mb / 1000).toFixed(1)} GB` : `${f.mb} MB`))))
+      : h("p", {}, "No hay videos en esta carpeta."),
+    h("details", {}, h("summary", {}, "Usar un archivo de otra carpeta"),
+      h("div", { className: "row" }, path, h("button", { onclick: start(() => ({ file: path.value })) }, "Usar este archivo"))),
+    state.projects.length ? h("h2", {}, "Vlogs que ya empezaste") : null,
+    state.projects.length ? h("div", { className: "list" }, state.projects.map(p =>
+      h("button", { className: "item", onclick: () => location.hash = p.id }, h("span", {}, p.title),
+        h("span", { className: "muted small" }, p.status === "trabajando" ? p.step : p.status === "error" ? "Con error"
+          : `${p.clips} momentos, ${p.done} ${p.done === 1 ? "generado" : "generados"}`)))) : null);
+}
+
+async function open(id) {
+  clearTimeout(timer);
+  state = state || await api("state");
+  try { project = await api("projects/" + id); } catch (e) { toast(e.message); return home(); }
+  if (location.hash.slice(1) !== id) return;
+  // No redibuja mientras estás escribiendo, ni si no cambió nada
+  const now = JSON.stringify(project), typing = view.querySelector("input:focus:not([type=checkbox]), textarea:focus");
+  if (now !== lastDraw && !(typing && project.status === "listo")) { lastDraw = now; draw(); }
+  const busy = project.status === "trabajando" || project.clips.some(c => ["en cola", "generando"].includes(c.status));
+  if (busy) timer = setTimeout(() => open(id), 1200);
+}
+const refresh = () => { lastDraw = ""; document.activeElement?.blur(); return open(project.id); };
+
+function draw() {
+  const p = project;
+  if (p.status !== "listo") {
+    view.replaceChildren(h("h1", {}, p.title),
+      p.status === "error"
+        ? h("div", {}, h("p", { className: "bad" }, p.error),
+            h("button", { className: "primary", onclick: act(async () => { await api(`projects/${p.id}/retry`, {}); await refresh(); }) }, "Reintentar"))
+        : h("div", {}, h("p", {}, p.step + "…"), h("progress", p.progress > 0 ? { value: p.progress, max: 1 } : {}),
+            h("p", { className: "muted small" }, "Un vlog largo puede tardar varios minutos. Podés dejar esta página abierta y volver.")));
+    return;
+  }
+  const old = view.querySelector(".player");
+  const player = old && old.dataset.id === p.id ? old : makePlayer();
+  const shown = p.clips.filter(c => c.status !== "descartado"), gone = p.clips.length - shown.length;
+  const pending = shown.filter(c => c.status === "propuesto");
+  const list = h("section", {},
+    p.note ? h("p", { className: "bad small" }, p.note) : null,
+    shown.length ? null : h("p", {}, "No quedaron momentos propuestos. Podés buscar de nuevo o agregar uno a mano."),
+    shown.map(card),
+    pending.length > 1 ? h("button", { onclick: act(async () => {
+      for (const c of pending) await api(`projects/${p.id}/clips/${c.id}/make`, {});
+      await refresh(); }) }, `Aprobar y generar los ${pending.length}`) : null,
+    gone ? h("p", { className: "small" }, h("button", { onclick: act(async () => {
+      for (const c of p.clips) if (c.status === "descartado") await api(`projects/${p.id}/clips/${c.id}`, { status: "propuesto" });
+      await refresh(); }) }, `Recuperar descartados (${gone})`)) : null,
+    more());
+  const top = window.scrollY;
+  view.replaceChildren(h("h1", {}, p.title),
+    h("p", { className: "muted" }, `${shown.length} momentos. Elegidos con: ${ENGINE[p.used] || p.used}.`),
+    h("div", { className: "work" }, player, list));
+  window.scrollTo(0, top);
+}
+
+function makePlayer() {
+  const video = h("video", { controls: true, preload: "metadata", src: `/api/projects/${project.id}/proxy` });
+  video.addEventListener("timeupdate", () => { if (stopAt !== null && video.currentTime >= stopAt) { video.pause(); stopAt = null; } });
+  const box = h("div", { className: "player" }, video,
+    h("p", { className: "muted small" }, "Acá ves el vlog original. El encuadre vertical y los subtítulos aparecen al generar el short."),
+    h("button", { onclick: act(async () => {
+      if (video.classList.contains("tall")) throw new Error("Tocá Ver momento en alguna propuesta para volver al vlog.");
+      const c = await api(`projects/${project.id}/clips`, { start: video.currentTime });
+      selected = c.id; await refresh(); }) }, "Agregar un momento desde acá"));
+  box.dataset.id = project.id;
+  return box;
+}
+function play(src, from, to) {
+  const video = view.querySelector(".player video"), tall = src.includes("/clips/");
+  const go = () => { video.currentTime = from; stopAt = to; video.play().catch(() => {}); };
+  video.classList.toggle("tall", tall);
+  if (video.getAttribute("src") !== src) { video.src = src; video.addEventListener("loadedmetadata", go, { once: true }); } else go();
+  if (innerWidth <= 820) video.scrollIntoView({ block: "center" });
+}
+
+function card(c) {
+  const base = `projects/${project.id}/clips/${c.id}`, busy = ["en cola", "generando"].includes(c.status);
+  const save = body => act(async () => { Object.assign(c, await api(base, body())); lastDraw = ""; await open(project.id); });
+  const length = h("span", {}, `${(c.end - c.start).toFixed(0)} s`);
+  const time = (key, label) => h("label", { className: "field" }, label,
+    h("input", { type: "number", step: 0.1, min: 0, value: c[key], disabled: busy, onchange: e => save(() => ({ [key]: +e.target.value }))(e) }));
+  const check = (key, label) => h("label", { className: "check" },
+    h("input", { type: "checkbox", checked: c[key], disabled: busy, onchange: e => save(() => ({ [key]: e.target.checked }))(e) }), label);
+  const lines = project.segments.map((s, i) => [s, i]).filter(([s]) => s.end > c.start + .2 && s.start < c.end - .2);
+  const make = act(async () => { await api(base + "/make", {}); await refresh(); });
+  return h("article", { className: "clip" + (selected === c.id ? " active" : "") },
+    h("div", { className: "top muted small" }, h("span", {}, `${clock(c.start)} a ${clock(c.end)}, `, length),
+      c.score ? h("span", {}, `Puntaje ${c.score} de 10`) : null),
+    h("label", { className: "field" }, "Título al inicio",
+      h("input", { type: "text", value: c.title, maxLength: 80, disabled: busy, onchange: e => save(() => ({ title: e.target.value }))(e) })),
+    c.reason ? h("p", { className: "reason small" }, c.reason) : null,
+    c.status === "listo" ? h("p", { className: "ok small" }, `Listo: ${c.output.split("\\").pop()} (${c.result.duration} s). Ya está en tu carpeta de shorts.`) : null,
+    c.status === "error" ? h("p", { className: "bad small" }, c.error) : null,
+    busy ? h("div", {}, h("p", { className: "small" }, c.status === "en cola" ? "En cola…" : "Generando el short…"),
+      h("progress", { value: c.progress, max: 1 })) : null,
+    h("div", { className: "row" },
+      h("button", { onclick: () => { selected = c.id; view.querySelectorAll(".clip").forEach(x => x.classList.remove("active"));
+        play(`/api/projects/${project.id}/proxy`, c.start, c.end); } }, "Ver momento"),
+      c.status === "listo" ? h("button", { onclick: () => play(`/api/${base}/video?n=${encodeURIComponent(c.output)}`, 0, null) }, "Ver short") : null,
+      busy ? null : h("button", { className: c.status === "listo" ? "" : "primary", onclick: make }, c.status === "listo" ? "Generar otra versión" : "Aprobar y generar"),
+      busy || c.status === "listo" ? null : h("button", { onclick: save(() => ({ status: "descartado" })) }, "Descartar")),
+    h("details", { open: openCards.has(c.id), ontoggle: e => e.target.open ? openCards.add(c.id) : openCards.delete(c.id) },
+      h("summary", { className: "small" }, "Ajustar tiempos, efectos y subtítulos"),
+      h("div", { className: "times" }, time("start", "Empieza (segundo)"), time("end", "Termina (segundo)")),
+      check("zoom", "Zooms"), check("cut_silence", "Cortar silencios"), check("show_title", "Mostrar título"),
+      h("p", { className: "muted small" }, "Subtítulos: corregí lo que se haya entendido mal."),
+      h("div", { className: "lines" }, lines.map(([s, i]) => h("input", { type: "text", value: s.text, disabled: busy, "aria-label": `Subtítulo en ${clock(s.start)}`,
+        onchange: act(async e => { await api(`projects/${project.id}/text`, { index: i, text: e.target.value }); s.text = e.target.value; toast("Subtítulo guardado."); }) })))));
+}
+const openCards = new Set();
+
+function more() {
+  const engine = h("select", { "aria-label": "Con qué buscar" }, Object.entries(state.engines).map(([k, ok]) =>
+    h("option", { value: k, disabled: !ok }, ENGINE[k] + (ok ? "" : " (no instalado)"))));
+  engine.value = ["claude", "ollama", "basico"].find(k => state.engines[k]);
+  const answer = h("textarea", { placeholder: "Pegá acá la respuesta completa", "aria-label": "Respuesta de la IA" });
+  return h("details", { open: openCards.has("more"), ontoggle: e => e.target.open ? openCards.add("more") : openCards.delete("more") },
+    h("summary", {}, "Buscar momentos de nuevo"),
+    h("p", { className: "muted small" }, "Reemplaza las propuestas que no generaste. Los shorts ya hechos quedan."),
+    h("div", { className: "row" }, engine, h("button", { onclick: act(async () => {
+      await api(`projects/${project.id}/suggest`, { engine: engine.value }); await refresh(); }) }, "Buscar")),
+    h("p", { className: "small", style: "margin-top:18px" }, "También podés usar cualquier chat de IA, aunque sea gratis: copiá el pedido, pegalo en el chat y traé la respuesta."),
+    h("button", { onclick: act(async () => {
+      await navigator.clipboard.writeText((await api(`projects/${project.id}/prompt`)).text); toast("Pedido copiado. Pegalo en el chat de IA."); }) }, "Copiar pedido"),
+    answer,
+    h("button", { onclick: act(async () => { const r = await api(`projects/${project.id}/answer`, { text: answer.value });
+      toast(`Listo: ${r.count} momentos.`); await refresh(); }) }, "Usar esta respuesta"));
+}
+
+function route() {
+  const id = location.hash.slice(1);
+  (id ? open(id) : home()).catch(e => { view.replaceChildren(h("p", { className: "bad" }, "No pude conectar con Clip Maker. Abrilo con iniciar.bat y recargá la página.")); console.error(e); });
+}
+document.getElementById("home").onclick = () => location.hash ? location.hash = "" : route();
+document.getElementById("open-folder").onclick = act(() => api("open-output", {}));
+addEventListener("hashchange", () => { lastDraw = ""; stopAt = null; route(); });
+route();

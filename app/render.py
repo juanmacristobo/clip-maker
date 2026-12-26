@@ -1,0 +1,268 @@
+"""Genera el short: corta silencios, encuadra en vertical, hace zooms, pone subtítulos y título."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import wave
+from fractions import Fraction
+from pathlib import Path
+from typing import Callable, Iterator
+
+import numpy as np
+
+from app.reframe import OUT_H, OUT_W, Analyzer, compose
+from app.subtitles import build_ass
+
+RATE = 48000
+
+
+def probe(video: Path) -> dict:
+    done = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(video)],
+        capture_output=True, text=True, encoding="utf-8")
+    if done.returncode:
+        raise RuntimeError("No pude leer el video. ¿Está completo y es un archivo de video?")
+    data = json.loads(done.stdout)
+    video_stream = next((s for s in data["streams"] if s["codec_type"] == "video"), None)
+    if not video_stream:
+        raise RuntimeError("El archivo no tiene video.")
+    if not any(s["codec_type"] == "audio" for s in data["streams"]):
+        raise RuntimeError("El video no tiene audio, así que no hay nada para transcribir.")
+    w, h = video_stream["width"], video_stream["height"]
+    turn = next((s.get("rotation", 0) for s in video_stream.get("side_data_list", []) if "rotation" in s), 0)
+    if abs(int(turn)) % 180 == 90:
+        w, h = h, w
+    fps = float(Fraction(video_stream.get("avg_frame_rate") or "25/1")) if video_stream.get("avg_frame_rate") != "0/0" else 25.0
+    while fps > 31:
+        fps /= 2
+    return {"width": w, "height": h, "fps": round(max(fps, 23.976), 3), "duration": float(data["format"]["duration"])}
+
+
+def make_proxy(video: Path, out: Path) -> None:
+    """Copia liviana de 720p para verla en el navegador."""
+    common = ["-map", "0:v:0", "-map", "0:a:0", "-vf", "scale=-2:720,format=yuv420p",
+              "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart"]
+    part = out.with_name("proxy.part.mp4")
+    for codec in (["-c:v", "h264_nvenc", "-cq", "28", "-g", "50"],
+                  ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", "50"]):
+        done = subprocess.run(["ffmpeg", "-v", "error", "-y", "-hwaccel", "auto", "-i", str(video), *common, *codec, str(part)],
+                              capture_output=True)
+        if done.returncode == 0:
+            os.replace(part, out)
+            return
+    raise RuntimeError(f"No pude preparar la vista previa: {done.stderr.decode(errors='replace')[-300:]}")
+
+
+def load_audio(video: Path, start: float, length: float) -> np.ndarray:
+    done = subprocess.run(
+        ["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-i", str(video), "-t", f"{length:.3f}",
+         "-map", "0:a:0", "-ac", "2", "-ar", str(RATE), "-f", "f32le", "-"], capture_output=True)
+    if done.returncode:
+        raise RuntimeError(f"No pude leer el audio: {done.stderr.decode(errors='replace')[-300:]}")
+    return np.frombuffer(done.stdout, np.float32).reshape(-1, 2)
+
+
+def quiet_parts(audio: np.ndarray, words: list[dict], min_length: float = 0.7, pad: float = 0.15) -> list[tuple[float, float]]:
+    """Silencios de verdad: sin palabras Y con volumen muy por debajo de lo normal del clip."""
+    hop = RATE // 20
+    n = len(audio) // hop
+    if not n:
+        return []
+    level = np.sqrt((audio[:n * hop].mean(axis=1).reshape(n, hop) ** 2).mean(axis=1)) + 1e-9
+    limit = max(np.percentile(level, 80) * 0.08, 10 ** (-50 / 20))
+    quiet = level < limit
+    for word in words:
+        quiet[max(0, int(word["start"] * 20) - 1):int(word["end"] * 20) + 2] = False
+    out, begin = [], None
+    for i, q in enumerate([*quiet, False]):
+        if q and begin is None:
+            begin = i
+        elif not q and begin is not None:
+            if (i - begin) / 20 >= min_length:
+                out.append((begin / 20 + pad, i / 20 - pad))
+            begin = None
+    return out
+
+
+def keep_ranges(length: float, quiet: list[tuple[float, float]], fps: float) -> list[tuple[int, int]]:
+    """Lo que queda después de sacar los silencios, en cuadros (desde, hasta)."""
+    total = int(length * fps)
+    out, at = [], 0
+    for a, b in quiet:
+        first, last = round(a * fps), round(b * fps)
+        if first - at >= 5:
+            out.append((at, first))
+            at = last
+        elif at == 0:
+            at = last
+    if total - at >= 5:
+        out.append((at, total))
+    return out or [(0, total)]
+
+
+def map_words(words: list[dict], ranges: list[tuple[int, int]], fps: float) -> list[dict]:
+    """Pasa el tiempo de cada palabra al tiempo del short ya cortado."""
+    out, base = [], 0
+    for a, b in ranges:
+        for w in words:
+            middle = (w["start"] + w["end"]) / 2 * fps
+            if a <= middle < b:
+                start = base + max(w["start"] * fps, a) - a
+                end = base + min(w["end"] * fps, b) - a
+                out.append({**w, "start": start / fps, "end": end / fps})
+        base += b - a
+    return out
+
+
+def zoom_plan(words: list[dict], frames: int, fps: float, cuts: list[int]) -> np.ndarray:
+    """Alterna plano normal y plano más cerca en los comienzos de frase, más un avance muy lento."""
+    level = np.ones(frames, np.float32)
+    points, last = [], 0.0
+    for before, word in zip(words, words[1:]):
+        starts = before["text"].endswith((".", "!", "?")) or word["start"] - before["end"] > 0.35
+        near_cut = any(abs(word["start"] * fps - c) < fps * 0.6 for c in cuts)
+        if starts and word["start"] - last > 3.5 and not near_cut:
+            points.append(int(word["start"] * fps))
+            last = word["start"]
+    for i, p in enumerate(points):
+        end = points[i + 1] if i + 1 < len(points) else frames
+        if i % 2 == 0:
+            level[p:end] = 1.14
+    ramp = np.convolve(np.pad(level, 2, mode="edge"), np.ones(5) / 5, mode="valid")
+    return ramp + 0.03 * np.linspace(0, 1, frames)
+
+
+def read_frames(video: Path, start: float, ranges: list[tuple[int, int]], fps: float,
+                size: tuple[int, int]) -> Iterator[tuple[np.ndarray, bool]]:
+    """Entrega exactamente los cuadros de cada tramo. Si al final falta alguno, repite el último."""
+    w, h = size
+    for a, b in ranges:
+        proc = subprocess.Popen(
+            ["ffmpeg", "-v", "error", "-hwaccel", "auto", "-ss", f"{start + a / fps:.4f}", "-i", str(video),
+             "-map", "0:v:0", "-vf", f"fps={fps},scale={w}:{h}:flags=bicubic", "-frames:v", str(b - a),
+             "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=w * h * 3)
+        last = None
+        try:
+            for i in range(b - a):
+                raw = proc.stdout.read(w * h * 3)
+                if len(raw) == w * h * 3:
+                    last = np.frombuffer(raw, np.uint8).reshape(h, w, 3)
+                if last is None:
+                    raise RuntimeError("No pude leer las imágenes del video en ese tramo.")
+                yield last, i == 0
+        finally:
+            proc.stdout.close()
+            proc.kill()
+            proc.wait()
+
+
+def _encoder() -> list[str]:
+    test = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=256x256:d=0.1",
+                           "-c:v", "h264_nvenc", "-f", "null", "-"], capture_output=True)
+    if test.returncode == 0:
+        return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0", "-maxrate", "16M", "-bufsize", "32M"]
+    return ["-c:v", "libx264", "-preset", "fast", "-crf", "19"]
+
+
+def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, font: str,
+           on_progress: Callable[[float], None] = lambda _: None) -> dict:
+    """`words` con tiempos del vlog. Escribe el short en `out` y devuelve datos del resultado."""
+    fps, start, length = info["fps"], clip["start"], clip["end"] - clip["start"]
+    local = [{"start": max(0.0, w["start"] - start), "end": min(length, w["end"] - start),
+              "text": w["text"], "first": w.get("first", False)}
+             for w in words if start <= (w["start"] + w["end"]) / 2 <= clip["end"]]
+    audio = load_audio(video, start, length)
+    quiet = quiet_parts(audio, local) if clip.get("cut_silence", True) else []
+    ranges = keep_ranges(length, quiet, fps)
+    total = sum(b - a for a, b in ranges)
+    timed = map_words(local, ranges, fps)
+
+    aspect = info["width"] / info["height"]
+    small = (round(360 * aspect) // 2 * 2, 360)
+    analyzer = Analyzer(*small)
+    for i, (frame, first) in enumerate(read_frames(video, start, ranges, fps, small)):
+        analyzer.add(frame, first)
+        if i % 25 == 0:
+            on_progress(0.25 * i / total)
+    shots = analyzer.shots(fps, aspect)
+    zoom = zoom_plan(timed, total, fps, analyzer.cuts) if clip.get("zoom", True) else np.ones(total)
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_name:
+        tmp = Path(tmp_name)
+        (tmp / "s.ass").write_text(build_ass(timed, clip.get("title", "") if clip.get("show_title", True) else "",
+                                             total / fps, font), encoding="utf-8")
+        _write_audio(audio, ranges, fps, tmp / "a.wav")
+        log = open(tmp / "log.txt", "w+b")
+        proc = subprocess.Popen(
+            ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}",
+             "-r", str(fps), "-i", "-", "-i", "a.wav",
+             "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,ass=s.ass",
+             "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", *_encoder(), "-g", str(round(fps * 2)),
+             "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+             "-c:a", "aac", "-b:a", "192k", "-ar", str(RATE), "-t", f"{total / fps:.3f}", "-movflags", "+faststart", "o.mp4"],
+            stdin=subprocess.PIPE, stderr=log, cwd=tmp)
+        big = (round(OUT_H * aspect) // 2 * 2, OUT_H) if aspect >= 9 / 16 else (OUT_W, round(OUT_W / aspect) // 2 * 2)
+        n = 0
+        try:
+            for i, (frame, _) in enumerate(read_frames(video, start, ranges, fps, big)):
+                while n + 1 < len(shots) and i >= shots[n].last:
+                    n += 1
+                proc.stdin.write(compose(frame, shots[n], i, float(zoom[i])).tobytes())
+                if i % 10 == 0:
+                    on_progress(0.25 + 0.73 * i / total)
+            proc.stdin.close()
+            failed = proc.wait() != 0
+        except OSError:
+            failed = True
+            proc.kill()
+            proc.wait()
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            log.close()
+            raise
+        log.seek(0)
+        message = log.read().decode(errors="replace")
+        log.close()
+        if failed:
+            raise RuntimeError(f"No pude guardar el video: {message[-300:]}")
+        # Se copia con otro nombre y recién al final se renombra, así Clip Uploader nunca ve uno a medias
+        out.parent.mkdir(parents=True, exist_ok=True)
+        part = out.with_name(out.name + ".part")
+        shutil.copyfile(tmp / "o.mp4", part)
+        os.replace(part, out)
+    on_progress(1.0)
+    return {"duration": round(total / fps, 1), "removed": round(length - total / fps, 1),
+            "framing": [{"from": round(s.first / fps, 1), "to": round(s.last / fps, 1), "kind": s.kind} for s in shots]}
+
+
+def _write_audio(audio: np.ndarray, ranges: list[tuple[int, int]], fps: float, path: Path) -> None:
+    pieces = []
+    for a, b in ranges:
+        size = round((b - a) / fps * RATE)
+        piece = audio[round(a / fps * RATE):][:size].copy()
+        piece = np.pad(piece, ((0, size - len(piece)), (0, 0)))
+        fade = np.linspace(0, 1, RATE // 100)[:, None]  # 10 ms, para que los cortes no hagan "clic"
+        piece[:len(fade)] *= fade
+        piece[-len(fade):] *= fade[::-1]
+        pieces.append(piece)
+    data = (np.clip(np.concatenate(pieces), -1, 1) * 32767).astype("<i2")
+    with wave.open(str(path), "wb") as fh:
+        fh.setnchannels(2)
+        fh.setsampwidth(2)
+        fh.setframerate(RATE)
+        fh.writeframes(data.tobytes())
+
+
+def free_name(folder: Path, title: str) -> Path:
+    """Nombre de archivo a partir del título, sin pisar nunca uno que ya existe."""
+    base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", title).strip(" .")[:60] or "short"
+    path, n = folder / f"{base}.mp4", 2
+    while path.exists():
+        path, n = folder / f"{base} ({n}).mp4", n + 1
+    return path

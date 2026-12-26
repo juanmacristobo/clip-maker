@@ -1,0 +1,36 @@
+[project]
+name = "clip-maker"
+version = "0.1.0"
+description = "Convierte vlogs largos en shorts verticales con subtítulos, en tu PC"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-dotenv>=1.0",
+    "faster-whisper>=1.1",
+    "nvidia-cublas-cu12; sys_platform == 'win32'",
+    "nvidia-cudnn-cu12>=9,<10; sys_platform == 'win32'",
+    "yt-dlp[default]>=2026.12.12",
+    "opencv-python-headless>=5.1.0.95",
+]
+
+[project.scripts]
+clip-maker = "app.main:run"
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.uv]
+# Obliga a uv a elegir versiones que tengan instalador para Windows
+environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
+required-environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
