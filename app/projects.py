@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import atexit
 import ctypes
+import hashlib
 import itertools
 import json
 import logging
@@ -60,7 +61,7 @@ class Store:
             for clip in project["clips"]:
                 clip["writing"] = False
                 if clip["status"] in ("en cola", "generando"):
-                    clip.update(status="propuesto", progress=0)
+                    clip.update(status="listo" if clip["output"] else "propuesto", progress=0)
             self.items[project["id"]] = project
         if self.taste.new:  # la primera vez aprende de lo que ya se aprobó o descartó
             for pid, project in self.items.items():
@@ -392,19 +393,47 @@ class Store:
         self.taste.mark(f"{pid}/{cid}", True, self.clip_text(pid, self.clip(pid, cid)))
         self.put(SOON, pid, lambda: self.make(pid, cid))
 
+    def own_video(self, clip: dict) -> Path | None:
+        """El video anterior de este short, solo si sigue siendo el que generó la app."""
+        video = Path(clip["output"]) if clip["output"] else None
+        if not video or not video.is_file() or not render.same_file(video.parent, self.cfg.output_dir):
+            return None
+        stat = video.stat()
+        return video if clip.get("stamp") in (None, [stat.st_size, stat.st_mtime]) else None
+
+    def fingerprint(self, pid: str, clip: dict) -> str:
+        """Resume todo lo que cambia el video, para avisar si quedaron cambios sin aplicar."""
+        keys = ("start", "end", "title", "zoom", "cut_silence", "show_title", "mute", "end_card")
+        data = [[clip.get(k, True) for k in keys], self.clip_text(pid, clip), self.style.read(), self.word_list()]
+        return hashlib.sha1(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+    def changed(self, pid: str) -> list[str]:
+        return [c["id"] for c in self.items[pid]["clips"]
+                if c["status"] == "listo" and c.get("used") and c["used"] != self.fingerprint(pid, c)]
+
     def make(self, pid: str, cid: str) -> None:
         if pid not in self.items:
             return
         project, clip = self.items[pid], self.clip(pid, cid)
-        self.update_clip(pid, cid, status="generando")
+        self.update_clip(pid, cid, status="generando", leftover="")
+        old, used = self.own_video(clip), self.fingerprint(pid, clip)
         words = self.words(pid)
         try:
-            out = render.free_name(self.cfg.output_dir, clip["title"] or project["title"])
+            out = render.free_name(self.cfg.output_dir, clip["title"] or project["title"], old)
             result = render.render(Path(project["source"]), project["info"], dict(clip), words, out, self.style.read(),
                                    mute.parse(self.word_list()),
                                    lambda p: self.update_clip(pid, cid, persist=False, progress=p))
-            self.update_clip(pid, cid, status="listo", progress=1, output=str(out), result=result)
+            # Recién con el video nuevo terminado se saca el anterior
+            out, leftover = Path(result["file"]), ""
+            stat = out.stat()
+            self.update_clip(pid, cid, output=str(out), result=result, used=used, stamp=[stat.st_size, stat.st_mtime])
             self.write_text_file(clip)
+            if old and not render.same_file(old, out):
+                try:
+                    render.remove_short(old)
+                except OSError:
+                    leftover = old.name
+            self.update_clip(pid, cid, status="listo", progress=1, leftover=leftover)
         except Exception as exc:  # noqa: BLE001
             log.exception("No pude generar el short")
             self.update_clip(pid, cid, status="error", error=str(exc)[:400])

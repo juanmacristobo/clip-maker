@@ -185,7 +185,7 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
 
     @app.get("/api/projects/{pid}")
     def get_project(pid: str):
-        return project(pid) | {"muted": store.muted_words(pid), "now": time.time()}
+        return project(pid) | {"muted": store.muted_words(pid), "changed": store.changed(pid), "now": time.time()}
 
     @app.post("/api/projects/{pid}/retry")
     def retry(pid: str):

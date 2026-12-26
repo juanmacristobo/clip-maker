@@ -260,6 +260,8 @@ function card(c) {
     c.mute !== false && project.muted?.[c.id]?.length ? h("p", { className: "small" }, `Se censuran: ${project.muted[c.id].join(", ")}`) : null,
     unsure && !busy ? h("p", { className: "small" }, `${unsure} ${unsure === 1 ? "frase para revisar" : "frases para revisar"} en los subtítulos.`) : null,
     c.status === "listo" ? h("p", { className: "ok small" }, `Listo: ${c.output.split("\\").pop()} (${c.result.duration} s). Ya está en tu carpeta de shorts.`) : null,
+    c.status === "listo" && project.changed?.includes(c.id) ? h("p", { className: "small" }, "Hay cambios que todavía no están en el video. Tocá «Actualizar el video» para aplicarlos.") : null,
+    c.leftover ? h("p", { className: "small" }, `No pude borrar la versión anterior porque está abierta en otro programa: ${c.leftover}. Cerralo y borrala de la carpeta.`) : null,
     c.status === "error" ? h("p", { className: "bad small" }, c.error) : null,
     busy ? h("div", {}, h("p", { className: "small" }, c.status === "en cola" ? "En cola…" : "Generando el short…"),
       h("progress", { value: c.progress, max: 1 })) : null,
@@ -267,8 +269,8 @@ function card(c) {
       h("button", { onclick: () => { selected = c.id; view.querySelectorAll(".clip").forEach(x => x.classList.toggle("active", x.dataset.id === c.id));
         play(`/api/projects/${project.id}/proxy`, c.start, c.end); } }, "Ver momento"),
       busy || !look ? null : h("button", { onclick: act(async () => { selected = c.id; view.querySelectorAll(".clip").forEach(x => x.classList.toggle("active", x.dataset.id === c.id)); await openTrim(c); }) }, "Recortar en vertical"),
-      c.status === "listo" ? h("button", { onclick: () => play(`/api/${base}/video?n=${encodeURIComponent(c.output)}`, 0, null) }, "Ver short") : null,
-      busy ? null : h("button", { className: c.status === "listo" ? "" : "primary", onclick: make }, c.status === "listo" ? "Generar otra versión" : "Aprobar y generar"),
+      c.status === "listo" ? h("button", { onclick: () => play(`/api/${base}/video?n=${encodeURIComponent(c.output + (c.stamp || ""))}`, 0, null) }, "Ver short") : null,
+      busy ? null : h("button", { className: c.status === "listo" && !project.changed?.includes(c.id) ? "" : "primary", onclick: make }, c.status === "listo" ? (project.changed ? "Actualizar el video" : "Generar otra versión") : "Aprobar y generar"),
       busy || c.status === "listo" ? null : h("button", { onclick: async () => {
         c.status = "descartado"; draw();  // se saca al toque y se guarda después
         try { await api(base, { status: "descartado" }); lastDraw = ""; } catch (e) { c.status = "propuesto"; draw(); toast(e.message); } } }, "Descartar")),

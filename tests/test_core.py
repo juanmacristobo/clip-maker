@@ -298,3 +298,70 @@ def test_writing_texts_keeps_the_chosen_title(client, monkeypatch):
     monkeypatch.setattr(moments, "unload", lambda cfg: None)
     store._write(pid, [clip["id"]])
     assert (clip["title"], clip["titles"], clip["description"], clip["writing"]) == ("mío", ["a", "b"], "d", False)
+
+
+@pytest.fixture
+def maker(client, monkeypatch):
+    store, pid = ready_project(client)
+    store.cfg.output_dir.mkdir(exist_ok=True)
+    clip = store.add_clip(pid, 0)
+    count = iter(range(1, 99))
+
+    def fake(video, info, clip, words, out, *_):
+        part = out.with_name(out.name + ".part")
+        part.write_text("v" * next(count))
+        try:
+            render.patiently(lambda: render.os.replace(part, out), 0.5)
+        except PermissionError:
+            out = render.free_name(out.parent, out.stem)
+            render.os.replace(part, out)
+        return {"file": str(out), "duration": 1}
+    monkeypatch.setattr(render, "render", fake)
+
+    def make(**changes):
+        if changes:
+            store.edit_clip(pid, clip["id"], changes)
+        store.make(pid, clip["id"])
+        return clip, sorted(p.name for p in store.cfg.output_dir.iterdir())
+    return store, pid, make, monkeypatch
+
+
+def test_new_version_replaces_the_old_one(maker):
+    store, pid, make, monkeypatch = maker
+    out = store.cfg.output_dir
+    (out / "ajeno.mp4").write_text("no tocar")
+    assert make(title="uno")[1] == ["ajeno.mp4", "uno.json", "uno.mp4"]
+    store.edit_clip(pid, store.items[pid]["clips"][0]["id"], {"zoom": False})
+    assert len(store.changed(pid)) == 1
+    clip, files = make()
+    assert files == ["ajeno.mp4", "uno.json", "uno.mp4"] and (out / "uno.mp4").read_text() == "vv"
+    assert store.changed(pid) == []
+    assert make(title="dos")[1] == ["ajeno.mp4", "dos.json", "dos.mp4"]
+    assert make(title="ajeno")[1] == ["ajeno (2).json", "ajeno (2).mp4", "ajeno.mp4"]
+    assert (out / "ajeno.mp4").read_text() == "no tocar"
+
+    # Si el nuevo falla, el anterior queda
+    def fail(*_):
+        raise RuntimeError("falló")
+    monkeypatch.setattr(render, "render", fail)
+    clip, files = make(title="tres")
+    assert clip["status"] == "error" and "ajeno (2).mp4" in files and clip["output"].endswith("ajeno (2).mp4")
+
+
+def test_a_file_changed_by_someone_else_is_kept(maker):
+    store, _, make, _ = maker
+    make(title="uno")
+    (store.cfg.output_dir / "uno.mp4").write_text("editado a mano en otro programa")
+    assert "uno (2).mp4" in make()[1]
+    assert (store.cfg.output_dir / "uno.mp4").read_text().startswith("editado")
+
+
+@pytest.mark.skipif(render.os.name != "nt", reason="solo Windows bloquea archivos abiertos")
+def test_old_video_open_in_a_player(maker):
+    store, _, make, monkeypatch = maker
+    wait = render.patiently
+    monkeypatch.setattr(render, "patiently", lambda action, seconds=0: wait(action, 0.4))
+    make(title="uno")
+    with open(store.cfg.output_dir / "uno.mp4"):
+        clip, files = make()
+        assert clip["status"] == "listo" and {"uno.mp4", "uno (2).mp4"} <= set(files) and clip["leftover"] == "uno.mp4"

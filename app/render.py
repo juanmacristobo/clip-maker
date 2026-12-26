@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import wave
 from fractions import Fraction
 from pathlib import Path
@@ -287,9 +288,13 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, st
         out.parent.mkdir(parents=True, exist_ok=True)
         part = out.with_name(out.name + ".part")
         shutil.copyfile(tmp / "o.mp4", part)
-        os.replace(part, out)
+        try:
+            patiently(lambda: os.replace(part, out))
+        except PermissionError:  # el video viejo está abierto en otro programa: el nuevo no se pierde
+            out = free_name(out.parent, out.stem)
+            os.replace(part, out)
     on_progress(1.0)
-    return {"duration": round((total + card) / fps, 1), "removed": round(length - total / fps, 1), "muted": len(muted),
+    return {"file": str(out), "duration": round((total + card) / fps, 1), "removed": round(length - total / fps, 1), "muted": len(muted),
             "framing": [{"from": round(s.first / fps, 1), "to": round(s.last / fps, 1), "kind": s.kind} for s in shots]}
 
 
@@ -312,25 +317,51 @@ def _write_audio(audio: np.ndarray, ranges: list[tuple[int, int]], fps: float, p
         fh.writeframes(data.tobytes())
 
 
-def free_name(folder: Path, title: str) -> Path:
-    """Nombre de archivo a partir del título, sin pisar nunca uno que ya existe."""
+def patiently(action: Callable[[], None], seconds: float = 5) -> None:
+    """Windows no deja tocar un archivo que otro programa tiene abierto. Prueba durante unos segundos."""
+    limit = time.monotonic() + seconds
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() > limit:
+                raise
+            time.sleep(0.3)
+
+
+def same_file(a: Path, b: Path) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def remove_short(video: Path) -> None:
+    """Borra la versión anterior de un short y su texto, si el texto lo escribió esta app."""
+    patiently(lambda: video.unlink(missing_ok=True))
+    text = video.with_suffix(".json")
+    if text.exists() and _our_text(text):
+        text.unlink(missing_ok=True)
+
+
+def free_name(folder: Path, title: str, own: Path | None = None) -> Path:
+    """Nombre de archivo a partir del título, sin pisar uno que ya existe, salvo `own`: el video anterior del short."""
     base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", title).strip(" .")[:60] or "short"
     path, n = folder / f"{base}.mp4", 2
-    while path.exists():
+    while path.exists() and not (own and same_file(path, own)):
         path, n = folder / f"{base} ({n}).mp4", n + 1
     return path
+
+
+def _our_text(file: Path) -> bool:
+    try:
+        return json.loads(file.read_text(encoding="utf-8")).get("app") == "clip-maker"
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def write_text_file(video: Path, title: str, description: str, hashtags: list[str]) -> None:
     """Deja el texto para publicar al lado del short. Clip Uploader lo carga cuando elegís ese clip."""
     file = video.with_suffix(".json")
-    if file.exists():
-        try:
-            ours = json.loads(file.read_text(encoding="utf-8")).get("app") == "clip-maker"
-        except (OSError, ValueError, AttributeError):
-            ours = False
-        if not ours:
-            return  # es de otro programa: no se toca
+    if file.exists() and not _our_text(file):
+        return  # es de otro programa: no se toca
     tmp = file.with_name(file.name + ".tmp")
     tmp.write_text(json.dumps({"app": "clip-maker", "title": title, "description": description,
                                "hashtags": hashtags}, ensure_ascii=False, indent=1), encoding="utf-8")

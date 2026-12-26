@@ -12,8 +12,10 @@ Vos pasás el vlog, la app propone momentos y solo genera los que aprobás. No p
    hashtags, o descartarlo. Con **Recortar en vertical** arrastrás el comienzo y el final viendo cómo queda.
 4. Tocá **Aprobar y generar**. El short queda en tu carpeta `editados`, y Clip Uploader lo detecta solo.
 
-Cada short dura hasta 40 segundos y sale en 1080x1920. Nunca se modifica el vlog original ni se pisa un
-short que ya existe.
+Cada short dura hasta 40 segundos y sale en 1080x1920. Nunca se modifica el vlog original.
+
+Si cambiás un short ya generado, tocá **Actualizar el video**: el nuevo reemplaza al anterior, y el viejo se borra recién
+cuando el nuevo salió bien. Los demás archivos de la carpeta no se tocan.
 
 Al lado de cada short queda un archivo `.json` con el mismo nombre, que tiene el título, la descripción y los
 hashtags para publicarlo.
