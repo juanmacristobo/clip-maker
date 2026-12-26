@@ -12,13 +12,16 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Iterator
 
+import cv2
 import numpy as np
 
 from app import mute
+from app.config import MAX_CLIP
 from app.reframe import OUT_H, OUT_W, Analyzer, compose
 from app.subtitles import build_ass
 
 RATE = 48000
+END_CARD = 2.0  # segundos
 
 
 def probe(video: Path) -> dict:
@@ -199,7 +202,7 @@ def silence_words(audio: np.ndarray, words: list[dict], hits: set[int]) -> np.nd
     return out
 
 
-def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, font: str,
+def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, style: dict,
            rules: list | None = None,
            on_progress: Callable[[float], None] = lambda _: None) -> dict:
     """`words` con tiempos del vlog. Escribe el short en `out` y devuelve datos del resultado."""
@@ -220,6 +223,12 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, fo
     total = sum(b - a for a, b in ranges)
     timed = map_words(local, ranges, fps)
 
+    # Tarjeta final: se suma después del momento si entra en el máximo. Si no, el texto va sobre el final.
+    end, card = None, 0
+    if clip.get("end_card", True) and style.get("end_on") and style.get("end_text", "").strip():
+        card = round(END_CARD * fps) if total / fps + END_CARD <= MAX_CLIP else 0
+        end = (style["end_text"], total / fps if card else max(0.0, total / fps - END_CARD), (total + card) / fps)
+
     aspect = info["width"] / info["height"]
     small = (round(360 * aspect) // 2 * 2, 360)
     analyzer = Analyzer(*small)
@@ -232,8 +241,8 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, fo
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_name:
         tmp = Path(tmp_name)
-        (tmp / "s.ass").write_text(build_ass(timed, title, total / fps, font), encoding="utf-8")
-        _write_audio(audio, ranges, fps, tmp / "a.wav")
+        (tmp / "s.ass").write_text(build_ass(timed, title, total / fps, style, end), encoding="utf-8")
+        _write_audio(audio, ranges, fps, tmp / "a.wav", card / fps)
         log = open(tmp / "log.txt", "w+b")
         proc = subprocess.Popen(
             ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}",
@@ -241,7 +250,7 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, fo
              "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,ass=s.ass",
              "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", *_encoder(), "-g", str(round(fps * 2)),
              "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-             "-c:a", "aac", "-b:a", "192k", "-ar", str(RATE), "-t", f"{total / fps:.3f}", "-movflags", "+faststart", "o.mp4"],
+             "-c:a", "aac", "-b:a", "192k", "-ar", str(RATE), "-t", f"{(total + card) / fps:.3f}", "-movflags", "+faststart", "o.mp4"],
             stdin=subprocess.PIPE, stderr=log, cwd=tmp)
         big = (round(OUT_H * aspect) // 2 * 2, OUT_H) if aspect >= 9 / 16 else (OUT_W, round(OUT_W / aspect) // 2 * 2)
         n = 0
@@ -249,9 +258,15 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, fo
             for i, (frame, _) in enumerate(read_frames(video, start, ranges, fps, big)):
                 while n + 1 < len(shots) and i >= shots[n].last:
                     n += 1
-                proc.stdin.write(compose(frame, shots[n], i, float(zoom[i])).tobytes())
+                picture = compose(frame, shots[n], i, float(zoom[i]))
+                proc.stdin.write(picture.tobytes())
                 if i % 10 == 0:
                     on_progress(0.25 + 0.73 * i / total)
+            if card:
+                back = cv2.GaussianBlur(cv2.resize(picture, (OUT_W // 8, OUT_H // 8), interpolation=cv2.INTER_AREA), (0, 0), 5)
+                back = cv2.convertScaleAbs(cv2.resize(back, (OUT_W, OUT_H)), alpha=0.45).tobytes()
+                for _ in range(card):
+                    proc.stdin.write(back)
             proc.stdin.close()
             failed = proc.wait() != 0
         except OSError:
@@ -274,11 +289,11 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, fo
         shutil.copyfile(tmp / "o.mp4", part)
         os.replace(part, out)
     on_progress(1.0)
-    return {"duration": round(total / fps, 1), "removed": round(length - total / fps, 1), "muted": len(muted),
+    return {"duration": round((total + card) / fps, 1), "removed": round(length - total / fps, 1), "muted": len(muted),
             "framing": [{"from": round(s.first / fps, 1), "to": round(s.last / fps, 1), "kind": s.kind} for s in shots]}
 
 
-def _write_audio(audio: np.ndarray, ranges: list[tuple[int, int]], fps: float, path: Path) -> None:
+def _write_audio(audio: np.ndarray, ranges: list[tuple[int, int]], fps: float, path: Path, silence: float = 0) -> None:
     pieces = []
     for a, b in ranges:
         size = round((b - a) / fps * RATE)
@@ -288,6 +303,7 @@ def _write_audio(audio: np.ndarray, ranges: list[tuple[int, int]], fps: float, p
         piece[:len(fade)] *= fade
         piece[-len(fade):] *= fade[::-1]
         pieces.append(piece)
+    pieces.append(np.zeros((round(silence * RATE), 2), np.float32))
     data = (np.clip(np.concatenate(pieces), -1, 1) * 32767).astype("<i2")
     with wave.open(str(path), "wb") as fh:
         fh.setnchannels(2)
@@ -303,3 +319,32 @@ def free_name(folder: Path, title: str) -> Path:
     while path.exists():
         path, n = folder / f"{base} ({n}).mp4", n + 1
     return path
+
+
+def write_text_file(video: Path, title: str, description: str, hashtags: list[str]) -> None:
+    """Deja el texto para publicar al lado del short. Clip Uploader lo carga cuando elegís ese clip."""
+    file = video.with_suffix(".json")
+    if file.exists():
+        try:
+            ours = json.loads(file.read_text(encoding="utf-8")).get("app") == "clip-maker"
+        except (OSError, ValueError, AttributeError):
+            ours = False
+        if not ours:
+            return  # es de otro programa: no se toca
+    tmp = file.with_name(file.name + ".tmp")
+    tmp.write_text(json.dumps({"app": "clip-maker", "title": title, "description": description,
+                               "hashtags": hashtags}, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, file)
+
+
+def framing(video: Path, info: dict, start: float, end: float) -> dict:
+    """El encuadre vertical de un tramo, para dibujar la vista previa en el navegador."""
+    fps, aspect, every = info["fps"], info["width"] / info["height"], 5
+    small = (round(360 * aspect) // 2 * 2, 360)
+    analyzer = Analyzer(*small)
+    for frame, _ in read_frames(video, start, [(0, max(1, int((end - start) * fps)))], fps, small):
+        analyzer.add(frame)
+    points = lambda values: [round(float(v), 4) for v in values[::every]]  # noqa: E731
+    return {"start": start, "end": end, "fps": fps, "every": every, "shots": [
+        {"first": s.first, "last": s.last, "kind": s.kind, "area": s.area, "spread": s.spread,
+         "cx": points(s.cx), "cy": points(s.cy)} for s in analyzer.shots(fps, aspect)]}

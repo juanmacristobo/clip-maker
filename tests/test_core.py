@@ -57,9 +57,9 @@ def test_basic_engine_works_without_ai():
 
 def test_subtitles_highlight_one_word_and_escape():
     words = [{"start": 0, "end": .5, "text": "Hola"}, {"start": .5, "end": 1, "text": "{mundo}."}]
-    ass = subtitles.build_ass(words, "un título", 2, "Arial")
+    ass = subtitles.build_ass(words, "un título", 2)
     lines = [x for x in ass.splitlines() if ",Sub," in x and x.startswith("Dialogue")]
-    assert len(lines) == 2 and all(x.count(subtitles.YELLOW) == 1 for x in lines)
+    assert len(lines) == 2 and all(x.count("&H0000E5FF&") == 1 for x in lines)
     assert "(mundo)" in ass and "un título" in ass
 
 
@@ -188,3 +188,113 @@ def test_step_times_are_recorded(client):
     store.update(pid, persist=False, progress=0.5)
     found = client.get(f"/api/projects/{pid}").json()
     assert [t[0] for t in found["times"]] == ["Preparando la vista previa"] and found["now"] >= found["times"][0][1]
+
+
+VID = "https://youtu.be/dQw4w9WgXc"
+
+
+def ready_project(client):
+    store = client.app.state.store
+    pid = client.post("/api/projects", json={"url": VID + "Q"}).json()["id"]
+    store.update(pid, status="listo", segments=SEGMENTS, info={"duration": 120.0}, used="pegar")
+    return store, pid
+
+
+def test_texts_are_cleaned():
+    got = moments.texts({"titulos": ["«Uno»", "uno", 3, "dos"], "titulo": "tres", "descripcion": "Hola. #vlog",
+                         "hashtags": ["#Colegio Viejo", "vlog", "vlog", "123", None]})
+    assert got == {"title": "Uno", "titles": ["Uno", "dos", "tres"], "description": "Hola.", "hashtags": ["colegioviejo", "vlog"]}
+    assert moments.texts({"titulos": "mal", "hashtags": "mal"})["titles"] == []
+
+
+def test_style_changes_subtitles(client):
+    assert client.post("/api/style", json={"font": "Inventada"}).status_code == 400
+    assert client.post("/api/style", json={"color": "rojo"}).status_code == 400
+    style = client.post("/api/style", json={"highlight": "#112233", "upper": True, "position": "arriba", "size": "grande"}).json()
+    ass = subtitles.build_ass([{"start": 0, "end": 1, "text": "hola"}], "", 2, style, ("vlog completo", 2, 4))
+    assert "&H00332211&" in ass and "HOLA" in ass and "pos(540,620)" in ass and ",102," in ass
+    assert "0:00:02.00,0:00:04.00,Final" in ass and "pos(540,960)" in ass
+    assert client.get("/api/style").json()["style"] == style
+
+
+def test_taste_learns_and_forgets(client):
+    store, pid = ready_project(client)
+    a, b = store.add_clip(pid, 0), store.add_clip(pid, 60)
+    client.post(f"/api/projects/{pid}/clips/{a['id']}/make", json={})
+    base = f"/api/projects/{pid}/clips/{b['id']}"
+    client.post(base, json={"status": "descartado"})
+    assert client.get("/api/state").json()["taste"] == {"liked": 1, "disliked": 1}
+    assert "Aprobó: «Frase número 0" in client.get(f"/api/projects/{pid}/prompt").json()["text"]
+    assert type(store)(store.cfg).taste.counts() == {"liked": 1, "disliked": 1}
+    client.post(base, json={"status": "propuesto"})
+    assert store.taste.counts() == {"liked": 1, "disliked": 0}
+    client.post("/api/taste/forget")
+    assert store.taste.examples() == "" and type(store)(store.cfg).taste.counts()["liked"] == 0
+
+
+def test_queue_of_links(client):
+    store = client.app.state.store
+    assert client.post("/api/queue", json={"text": VID + "Q\nhttps://evil.com"}).status_code == 400
+    assert not store.items
+    ids = client.post("/api/queue", json={"text": f"{VID}Q\n{VID}Q\n {VID}R"}).json()["ids"]
+    assert len(ids) == 2
+    done = []
+    store.prepare = done.append
+    client.post(f"/api/projects/{ids[0]}/leave-queue")
+    client.post(f"/api/projects/{ids[0]}/retry")  # vuelve al final, sin hacerse dos veces
+    store.put(0, ids[1], lambda: done.append("short"))
+    while not store.jobs.empty():
+        _, _, pid, job = store.jobs.get_nowait()
+        store._run(pid, job)
+    assert done == ["short", ids[1], ids[0]]
+
+
+def test_one_failure_does_not_stop_the_queue(client):
+    store = client.app.state.store
+    ids = client.post("/api/queue", json={"text": f"{VID}Q {VID}R"}).json()["ids"]
+    done = []
+
+    def prepare(pid):
+        if pid == ids[0]:
+            raise RuntimeError("falló")
+        done.append(pid)
+    store.prepare = prepare
+    while not store.jobs.empty():
+        _, _, pid, job = store.jobs.get_nowait()
+        store._run(pid, job)
+    assert store.items[ids[0]]["error"] == "falló" and done == [ids[1]]
+
+
+def test_unfinished_vlogs_continue_but_not_forever(client):
+    store = client.app.state.store
+    pid = client.post("/api/projects", json={"url": VID + "Q"}).json()["id"]
+    for expected in ("trabajando", "trabajando", "error"):
+        store.flush()
+        store = type(store)(store.cfg)
+        store.save(store.items[pid])
+        assert store.items[pid]["status"] == expected
+
+
+def test_text_file_next_to_the_short(client, tmp_path):
+    store, pid = ready_project(client)
+    clip = store.add_clip(pid, 0)
+    out = tmp_path / "corto.mp4"
+    out.write_bytes(b"x")
+    store.update_clip(pid, clip["id"], status="listo", output=str(out))
+    client.post(f"/api/projects/{pid}/clips/{clip['id']}", json={"title": "un puto título", "description": "Qué día", "hashtags": ["#Vlog", "a b"]})
+    side = tmp_path / "corto.json"
+    assert json.loads(side.read_text(encoding="utf-8")) == {"app": "clip-maker", "title": "un p*to título", "description": "Qué día", "hashtags": ["vlog", "ab"]}
+    side.write_text('{"de": "otro"}')
+    client.post(f"/api/projects/{pid}/clips/{clip['id']}", json={"description": "Otra"})
+    assert side.read_text() == '{"de": "otro"}'
+
+
+def test_writing_texts_keeps_the_chosen_title(client, monkeypatch):
+    store, pid = ready_project(client)
+    clip = store.add_clip(pid, 0)
+    store.update_clip(pid, clip["id"], title="mío")
+    assert client.post(f"/api/projects/{pid}/write").status_code == 409  # sin Ollama avisa
+    monkeypatch.setattr(moments, "write_texts", lambda *a: {"title": "a", "titles": ["a", "b"], "description": "d", "hashtags": ["x"]})
+    monkeypatch.setattr(moments, "unload", lambda cfg: None)
+    store._write(pid, [clip["id"]])
+    assert (clip["title"], clip["titles"], clip["description"], clip["writing"]) == ("mío", ["a", "b"], "d", False)

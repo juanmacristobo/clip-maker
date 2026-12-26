@@ -18,6 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import moments, stats, youtube
 from app.config import MAX_CLIP, VIDEO_EXT, Settings, load_settings
+from app.prefs import POSITIONS, SIZES
 from app.projects import Store
 
 STATIC = Path(__file__).parent / "static"
@@ -35,6 +36,21 @@ class Engine(BaseModel):
 
 class Answer(BaseModel):
     text: str
+
+
+class Links(BaseModel):
+    text: str = Field(max_length=10000)
+
+
+class StyleEdit(BaseModel):
+    highlight: str | None = Field(None, max_length=7)
+    color: str | None = Field(None, max_length=7)
+    font: str | None = Field(None, max_length=60)
+    size: str | None = None
+    position: str | None = None
+    upper: bool | None = None
+    end_on: bool | None = None
+    end_text: str | None = Field(None, max_length=70)
 
 
 class Text(BaseModel):
@@ -58,6 +74,9 @@ class ClipEdit(BaseModel):
     cut_silence: bool | None = None
     show_title: bool | None = None
     mute: bool | None = None
+    end_card: bool | None = None
+    description: str | None = Field(None, max_length=1500)
+    hashtags: list[str] | None = Field(None, max_length=15)
     status: str | None = Field(None, pattern="^(propuesto|descartado)$")
 
 
@@ -97,8 +116,8 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
         files.sort(key=lambda f: -f["t"])
         items = sorted(store.items.values(), key=lambda p: -p["created"])
         return {"files": files, "vlogs_dir": str(cfg.vlogs_dir), "output_dir": str(cfg.output_dir),
-                "engines": moments.engines(cfg), "ollama_model": cfg.ollama_model, "max_clip": MAX_CLIP,
-                "projects": [{k: p[k] for k in ("id", "title", "status", "step", "created")}
+                "engines": moments.engines(cfg), "ollama_model": cfg.ollama_model, "max_clip": MAX_CLIP, "taste": store.taste.counts(),
+                "projects": [{k: p[k] for k in ("id", "title", "status", "step", "created", "progress", "error")}
                              | {"clips": len(p["clips"]), "done": sum(c["status"] == "listo" for c in p["clips"])}
                              for p in items]}
 
@@ -112,6 +131,57 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
         if not body.file.strip() or not path.is_absolute() or path.suffix.lower() not in VIDEO_EXT or not path.is_file():
             raise HTTPException(400, "No encuentro ese archivo de video. Revisá la ruta.")
         return {"id": store.create(path.stem, source=str(path), engine=body.engine)["id"]}
+
+    @app.post("/api/queue")
+    def new_queue(body: Links):
+        """Varios links juntos. Si alguno está mal no carga ninguno, así no queda la lista a medias."""
+        links = {}
+        for link in body.text.split():
+            vid = youtube.video_id(link)
+            if not vid:
+                raise HTTPException(400, f"Este link no parece de un video de YouTube: {link[:80]}")
+            links.setdefault(vid, link)
+        if not links:
+            raise HTTPException(400, "Pegá al menos un link.")
+        if len(links) > 30:
+            raise HTTPException(400, "Son muchos juntos. Cargá hasta 30 links.")
+        return {"ids": [store.create(f"Vlog de YouTube ({vid})", url=link)["id"] for vid, link in links.items()]}
+
+    @app.post("/api/projects/{pid}/leave-queue")
+    def leave_queue(pid: str):
+        project(pid)
+        try:
+            store.leave_queue(pid)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
+
+    @app.get("/api/projects/{pid}/framing")
+    def framing(pid: str, start: float, end: float):
+        found = ready(pid)
+        start, end = max(0.0, start), min(found["info"]["duration"], end)
+        if not 1 <= end - start <= 120 or not (store.folder(pid) / "proxy.mp4").exists():
+            raise HTTPException(400, "No puedo preparar la vista vertical de ese tramo.")
+        return store.framing(pid, start, end)
+
+    @app.post("/api/projects/{pid}/write")
+    def write_missing(pid: str):
+        return write_clips(pid, [c["id"] for c in ready(pid)["clips"]
+                                 if c["status"] != "descartado" and not c.get("description") and not c.get("writing")])
+
+    @app.post("/api/projects/{pid}/clips/{cid}/write")
+    def write_one(pid: str, cid: str):
+        ready(pid)
+        return write_clips(pid, [cid] if not clip(pid, cid).get("writing") else [])
+
+    def write_clips(pid: str, cids: list[str]) -> dict:
+        if not moments.engines(cfg)["ollama"]:
+            moments.start_ollama(cfg)
+            raise HTTPException(409, "Los textos los escribe la IA de tu PC y no la encuentro. Si tenés Ollama instalado, "
+                                     "lo estoy abriendo: probá de nuevo en unos segundos.")
+        if cids:
+            store.write(pid, cids)
+        return {"count": len(cids)}
 
     @app.get("/api/projects/{pid}")
     def get_project(pid: str):
@@ -135,13 +205,12 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
     @app.post("/api/projects/{pid}/suggest")
     def suggest(pid: str, body: Engine):
         ready(pid)
-        store.update(pid, status="trabajando", step="En espera", progress=0)
-        store.jobs.put((pid, lambda: store.suggest(pid, body.engine)))
+        store.search_again(pid, body.engine)
         return {"ok": True}
 
     @app.get("/api/projects/{pid}/prompt")
     def prompt(pid: str):
-        return {"text": moments.build_prompt(ready(pid)["segments"])}
+        return {"text": moments.build_prompt(ready(pid)["segments"], store.taste.examples())}
 
     @app.post("/api/projects/{pid}/answer")
     def answer(pid: str, body: Answer):
@@ -200,6 +269,22 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
     @app.get("/api/stats")
     def pc_stats():
         return stats.read()
+
+    @app.get("/api/style")
+    def style():
+        return {"style": store.style.read(), "fonts": store.style.fonts, "sizes": SIZES, "positions": POSITIONS}
+
+    @app.post("/api/style")
+    def save_style(body: StyleEdit):
+        try:
+            return store.style.save(body.model_dump(exclude_none=True))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/taste/forget")
+    def forget_taste():
+        store.taste.forget()
+        return {"ok": True}
 
     @app.get("/api/vocabulary")
     def vocabulary():

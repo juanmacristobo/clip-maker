@@ -6,23 +6,36 @@ Vos pasás el vlog, la app propone momentos y solo genera los que aprobás. No p
 ## Cómo se usa
 
 1. Doble clic en `iniciar.bat`. Se abre `http://127.0.0.1:8010`. Dejá la ventana negra abierta.
-2. Pegá el link de tu vlog de YouTube o elegí un archivo de tu carpeta.
-3. Mirá cada momento propuesto. Podés cambiar el título, los tiempos y los subtítulos, o descartarlo.
+2. Pegá uno o varios links de YouTube, uno por línea, o elegí un archivo de tu carpeta. Los vlogs se procesan de a
+   uno: podés dejar la lista a la noche y aprobar los momentos a la mañana.
+3. Mirá cada momento propuesto. Podés elegir entre tres títulos, corregir los subtítulos, la descripción y los
+   hashtags, o descartarlo. Con **Recortar en vertical** arrastrás el comienzo y el final viendo cómo queda.
 4. Tocá **Aprobar y generar**. El short queda en tu carpeta `editados`, y Clip Uploader lo detecta solo.
 
 Cada short dura hasta 40 segundos y sale en 1080x1920. Nunca se modifica el vlog original ni se pisa un
 short que ya existe.
 
+Al lado de cada short queda un archivo `.json` con el mismo nombre, que tiene el título, la descripción y los
+hashtags para publicarlo.
+
 ## Qué hace con el video
 
 - **Encuadre:** si hay una persona, la sigue en pantalla completa. Si hay varias separadas, muestra a todas
   sobre un fondo desenfocado. Si no hay caras, usa un cuadro más ancho para no perder lo que se ve.
-- **Subtítulos:** en español, con la palabra que se está diciendo en amarillo.
+- **Subtítulos:** en español, con la palabra que se está diciendo resaltada. Los colores, la tipografía, el tamaño y
+  la posición se eligen en la pantalla de inicio.
+- **Tarjeta final** de 2 segundos con el texto que quieras, como «vlog completo en mi canal». Si el short ya llega a
+  40 segundos, el texto va sobre el final. Se apaga en general o por short.
 - **Título** chico al inicio, **zooms** en comienzos de frase y **cortes de silencio**. Se apagan por short.
 - **Palabras censuradas:** corta un pedacito del audio de las palabras que pueden traer problemas en TikTok y
   las tapa a medias en los subtítulos y el título (`p*to`). Se entienden, pero no se escuchan enteras. TikTok no publica una lista oficial: la inicial es orientativa y se edita en la
   pantalla de inicio. Se apaga por short.
 - **Volumen** parejo, al nivel que usan las redes. No agrega música.
+
+## Aprende de tu gusto
+
+Los momentos que aprobás y descartás se guardan en `data/gusto.json`, y los últimos van como ejemplo cuando la IA
+puntúa los de un vlog nuevo. Podés borrar lo aprendido desde la pantalla de inicio.
 
 ## Quién elige los momentos
 
@@ -31,7 +44,7 @@ La app usa la primera opción que esté disponible. En **Buscar momentos de nuev
 | Opción | Qué necesita |
 |---|---|
 | Claude | Claude Code instalado y tu suscripción activa |
-| IA de tu PC | [Ollama](https://ollama.com/download) y un modelo: `ollama pull qwen3:8b` (unos 5 GB). Tarda unos 2 minutos por cada 8 de vlog con una GTX 1660 |
+| IA de tu PC | [Ollama](https://ollama.com/download) y un modelo: `ollama pull qwen3:8b` (unos 5 GB). Tarda unos 2 minutos por cada 8 de vlog con una GTX 1660, más unos 6 segundos por momento para los textos |
 | Básico | Nada. Usa reglas simples, así que elige peor |
 | Copiar y pegar | Cualquier chat de IA: copiás el pedido y pegás la respuesta |
 
@@ -55,6 +68,6 @@ Bajá solo videos tuyos o que tengas permiso para usar.
 ## Desarrollo
 
 `uv run pytest` corre las pruebas. El código está en `app/`: `transcribe` (voz a texto), `moments` (elección),
-`reframe` (encuadre), `subtitles`, `render` (video final), `projects` (cola de trabajos) y `main` (servidor).
+`reframe` (encuadre), `subtitles`, `render` (video final), `prefs` (estilo y gusto), `projects` (cola de trabajos) y `main` (servidor).
 
 El detector de caras es [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), con licencia MIT.
