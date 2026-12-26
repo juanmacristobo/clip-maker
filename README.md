@@ -19,6 +19,9 @@ short que ya existe.
   sobre un fondo desenfocado. Si no hay caras, usa un cuadro más ancho para no perder lo que se ve.
 - **Subtítulos:** en español, con la palabra que se está diciendo en amarillo.
 - **Título** chico al inicio, **zooms** en comienzos de frase y **cortes de silencio**. Se apagan por short.
+- **Palabras censuradas:** corta un pedacito del audio de las palabras que pueden traer problemas en TikTok y
+  las tapa a medias en los subtítulos y el título (`p*to`). Se entienden, pero no se escuchan enteras. TikTok no publica una lista oficial: la inicial es orientativa y se edita en la
+  pantalla de inicio. Se apaga por short.
 - **Volumen** parejo, al nivel que usan las redes. No agrega música.
 
 ## Quién elige los momentos
@@ -28,7 +31,7 @@ La app usa la primera opción que esté disponible. En **Buscar momentos de nuev
 | Opción | Qué necesita |
 |---|---|
 | Claude | Claude Code instalado y tu suscripción activa |
-| IA de tu PC | [Ollama](https://ollama.com/download) y un modelo: `ollama pull qwen3:8b` (unos 5 GB) |
+| IA de tu PC | [Ollama](https://ollama.com/download) y un modelo: `ollama pull qwen3:8b` (unos 5 GB). Tarda unos 2 minutos por cada 8 de vlog con una GTX 1660 |
 | Básico | Nada. Usa reglas simples, así que elige peor |
 | Copiar y pegar | Cualquier chat de IA: copiás el pedido y pegás la respuesta |
 

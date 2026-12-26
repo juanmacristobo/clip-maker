@@ -41,6 +41,10 @@ class Text(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
 
 
+class Words(BaseModel):
+    text: str = Field(max_length=20000)
+
+
 class At(BaseModel):
     start: float
 
@@ -52,6 +56,7 @@ class ClipEdit(BaseModel):
     zoom: bool | None = None
     cut_silence: bool | None = None
     show_title: bool | None = None
+    mute: bool | None = None
     status: str | None = Field(None, pattern="^(propuesto|descartado)$")
 
 
@@ -109,7 +114,7 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
 
     @app.get("/api/projects/{pid}")
     def get_project(pid: str):
-        return project(pid)
+        return project(pid) | {"muted": store.muted_words(pid)}
 
     @app.post("/api/projects/{pid}/retry")
     def retry(pid: str):
@@ -183,6 +188,15 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
             raise HTTPException(404, "El archivo ya no está en la carpeta.")
         return FileResponse(output, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/words")
+    def words():
+        return {"text": store.word_list()}
+
+    @app.post("/api/words")
+    def save_words(body: Words):
+        store.save_word_list(body.text)
+        return {"ok": True}
+
     @app.post("/api/open-output")
     def open_output():
         cfg.output_dir.mkdir(parents=True, exist_ok=True)
@@ -208,6 +222,7 @@ def run() -> None:
             print(f"\n  Clip Maker ya está abierto (o el puerto {cfg.port} está ocupado). Abro {url}\n")
             webbrowser.open(url)
             return
+    moments.start_ollama(cfg)
     print(f"\n  Clip Maker está en {url}\n  Dejá esta ventana abierta mientras lo usás.\n")
     if os.environ.get("NO_BROWSER") != "1":
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()

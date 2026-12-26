@@ -14,6 +14,7 @@ from typing import Callable, Iterator
 
 import numpy as np
 
+from app import mute
 from app.reframe import OUT_H, OUT_W, Analyzer, compose
 from app.subtitles import build_ass
 
@@ -173,7 +174,25 @@ def _encoder() -> list[str]:
     return ["-c:v", "libx264", "-preset", "fast", "-crf", "19"]
 
 
+def silence_words(audio: np.ndarray, words: list[dict], hits: set[int]) -> np.ndarray:
+    """Calla un pedacito del medio de cada palabra (de 0,08 a 0,2 s): no se oye entera, pero se entiende."""
+    out, soft = audio.copy(), RATE // 200
+    for i in hits:
+        start, length = words[i]["start"], words[i]["end"] - words[i]["start"]
+        size = min(max(length * 0.4, 0.08), 0.2)
+        middle = start + length * 0.5
+        a, b = max(0, int((middle - size / 2) * RATE)), min(len(out), int((middle + size / 2) * RATE))
+        if b - a <= 2 * soft:
+            continue
+        gain = np.zeros((b - a, 1), np.float32)
+        gain[:soft, 0] = np.linspace(1, 0, soft)
+        gain[-soft:, 0] = np.linspace(0, 1, soft)
+        out[a:b] *= gain
+    return out
+
+
 def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, font: str,
+           rules: list | None = None,
            on_progress: Callable[[float], None] = lambda _: None) -> dict:
     """`words` con tiempos del vlog. Escribe el short en `out` y devuelve datos del resultado."""
     fps, start, length = info["fps"], clip["start"], clip["end"] - clip["start"]
@@ -183,6 +202,13 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, fo
     audio = load_audio(video, start, length)
     quiet = quiet_parts(audio, local) if clip.get("cut_silence", True) else []
     ranges = keep_ranges(length, quiet, fps)
+    title = clip.get("title", "") if clip.get("show_title", True) else ""
+    muted = mute.find(local, rules) if rules and clip.get("mute", True) else set()
+    if rules and clip.get("mute", True):
+        # Después de buscar los silencios, para que una palabra tapada no cuente como silencio
+        audio = silence_words(audio, local, muted)
+        local = [{**w, "text": mute.hide(w["text"])} if i in muted else w for i, w in enumerate(local)]
+        title = mute.hide_in_text(title, rules)
     total = sum(b - a for a, b in ranges)
     timed = map_words(local, ranges, fps)
 
@@ -198,8 +224,7 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, fo
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_name:
         tmp = Path(tmp_name)
-        (tmp / "s.ass").write_text(build_ass(timed, clip.get("title", "") if clip.get("show_title", True) else "",
-                                             total / fps, font), encoding="utf-8")
+        (tmp / "s.ass").write_text(build_ass(timed, title, total / fps, font), encoding="utf-8")
         _write_audio(audio, ranges, fps, tmp / "a.wav")
         log = open(tmp / "log.txt", "w+b")
         proc = subprocess.Popen(
@@ -241,7 +266,7 @@ def render(video: Path, info: dict, clip: dict, words: list[dict], out: Path, fo
         shutil.copyfile(tmp / "o.mp4", part)
         os.replace(part, out)
     on_progress(1.0)
-    return {"duration": round(total / fps, 1), "removed": round(length - total / fps, 1),
+    return {"duration": round(total / fps, 1), "removed": round(length - total / fps, 1), "muted": len(muted),
             "framing": [{"from": round(s.first / fps, 1), "to": round(s.last / fps, 1), "kind": s.kind} for s in shots]}
 
 

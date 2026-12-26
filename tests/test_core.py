@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import moments, render, subtitles, youtube
+from app import moments, mute, render, subtitles, youtube
 from app.config import MAX_CLIP, Settings
 from app.main import create_app
 from app.reframe import OUT_H, OUT_W, Analyzer, compose
@@ -44,9 +44,11 @@ def test_clips_respect_limits():
     assert all(c["end"] - c["start"] <= MAX_CLIP for c in clips)
 
 
-def test_chunks_cover_everything():
-    chunks = moments._chunks(SEGMENTS, seconds=40, overlap=10)
-    assert {i for a, b in chunks for i in range(a, b)} == set(range(20))
+def test_candidates_have_valid_lengths():
+    found = moments.candidates(SEGMENTS)
+    assert found
+    for a, b in found:
+        assert 15 <= SEGMENTS[b]["end"] - SEGMENTS[a]["start"] <= MAX_CLIP - 2
 
 
 def test_basic_engine_works_without_ai():
@@ -128,3 +130,36 @@ def test_api_flow(client):
 
 def test_other_hosts_are_rejected(client):
     assert client.get("/api/state", headers={"host": "evil.com"}).status_code == 400
+
+
+def test_mute_rules():
+    rules = mute.parse("mierda\npelotud*\nme voy a matar\ncogí\n#blog\n\n*")
+    find = lambda text: sorted(mute.find([{"text": t} for t in text.split()], rules))  # noqa: E731
+    assert find("¡Qué Mierda, pelotudos!") == [1, 2]
+    assert find("ay me voy a matar") == [4]  # de una frase, solo las palabras con peso
+    assert find("me voy a casa del blog") == []
+    assert mute.hide("¡Mierda!") == "¡M**rda!" and mute.hide("puto") == "p*to"
+    # No toca palabras que solo se parecen
+    default = mute.parse(mute.DEFAULT)
+    text = "la reputación del computadora disputa conchabado torta negro mataron"
+    assert not mute.find([{"text": t} for t in text.split()], default)
+    assert len(mute.find([{"text": t} for t in "Puto, puta trolo ¡trola!".split()], default)) == 4
+
+
+def test_only_the_middle_of_the_word_is_muted():
+    audio = np.ones((render.RATE * 3, 2), np.float32)
+    out = render.silence_words(audio, [{"start": 1.0, "end": 1.4, "text": "x"}], {0})
+    at = lambda s: out[int(render.RATE * s), 0]  # noqa: E731
+    assert at(1.2) == 0 and at(1.15) == 0 and at(1.25) == 0
+    assert at(1.05) == at(1.35) == at(0.9) == at(1.5) == 1
+    assert audio.min() == 1
+
+
+def test_word_list_is_saved(client):
+    assert "trola" in client.get("/api/words").json()["text"]
+    client.post("/api/words", json={"text": "vlog"})
+    store = client.app.state.store
+    pid = client.post("/api/projects", json={"url": "https://youtu.be/dQw4w9WgXcQ"}).json()["id"]
+    store.update(pid, status="listo", segments=SEGMENTS, info={"duration": 120.0})
+    clip = store.add_clip(pid, 0)
+    assert client.get(f"/api/projects/{pid}").json()["muted"][clip["id"]] == ["vlog"] * 5

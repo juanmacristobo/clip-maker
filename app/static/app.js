@@ -41,6 +41,7 @@ async function home() {
   const start = body => act(async () => { location.hash = (await api("projects", body())).id; });
   const go = start(() => ({ url: url.value }));
   url.addEventListener("keydown", e => { if (e.key === "Enter") go(e); });
+  const words = h("textarea", { value: (await api("words")).text, "aria-label": "Palabras a censurar" });
   const path = h("input", { type: "text", placeholder: "D:\\videitos\\…\\video.mp4", "aria-label": "Ruta del archivo" });
   show(
     h("h1", {}, "¿De qué vlog sacamos shorts?"),
@@ -54,6 +55,9 @@ async function home() {
       : h("p", {}, "No hay videos en esta carpeta."),
     h("details", {}, h("summary", {}, "Usar un archivo de otra carpeta"),
       h("div", { className: "row" }, path, h("button", { onclick: start(() => ({ file: path.value })) }, "Usar este archivo"))),
+    h("details", {}, h("summary", {}, "Palabras que se censuran"),
+      h("p", { className: "muted small" }, "A estas palabras se les corta un pedacito del audio y del subtítulo (p*to): no se escuchan enteras, pero se entienden. TikTok no publica una lista oficial, así que ajustala a lo que te pase. Una palabra o frase por línea. Con * al final vale cualquier terminación. Las que empiezan con # están apagadas."),
+      words, h("button", { onclick: act(async () => { await api("words", { text: words.value }); toast("Lista guardada."); }) }, "Guardar lista")),
     state.projects.length ? h("h2", {}, "Vlogs que ya empezaste") : null,
     state.projects.length ? h("div", { className: "list" }, state.projects.map(p =>
       h("button", { className: "item", onclick: () => location.hash = p.id }, h("span", {}, p.title),
@@ -134,7 +138,7 @@ function card(c) {
   const time = (key, label) => h("label", { className: "field" }, label,
     h("input", { type: "number", step: 0.1, min: 0, value: c[key], disabled: busy, onchange: e => save(() => ({ [key]: +e.target.value }))(e) }));
   const check = (key, label) => h("label", { className: "check" },
-    h("input", { type: "checkbox", checked: c[key], disabled: busy, onchange: e => save(() => ({ [key]: e.target.checked }))(e) }), label);
+    h("input", { type: "checkbox", checked: c[key] !== false, disabled: busy, onchange: e => save(() => ({ [key]: e.target.checked }))(e) }), label);
   const lines = project.segments.map((s, i) => [s, i]).filter(([s]) => s.end > c.start + .2 && s.start < c.end - .2);
   const make = act(async () => { await api(base + "/make", {}); await refresh(); });
   return h("article", { className: "clip" + (selected === c.id ? " active" : "") },
@@ -143,6 +147,7 @@ function card(c) {
     h("label", { className: "field" }, "Título al inicio",
       h("input", { type: "text", value: c.title, maxLength: 80, disabled: busy, onchange: e => save(() => ({ title: e.target.value }))(e) })),
     c.reason ? h("p", { className: "reason small" }, c.reason) : null,
+    c.mute !== false && project.muted?.[c.id]?.length ? h("p", { className: "small" }, `Se censuran: ${project.muted[c.id].join(", ")}`) : null,
     c.status === "listo" ? h("p", { className: "ok small" }, `Listo: ${c.output.split("\\").pop()} (${c.result.duration} s). Ya está en tu carpeta de shorts.`) : null,
     c.status === "error" ? h("p", { className: "bad small" }, c.error) : null,
     busy ? h("div", {}, h("p", { className: "small" }, c.status === "en cola" ? "En cola…" : "Generando el short…"),
@@ -156,7 +161,7 @@ function card(c) {
     h("details", { open: openCards.has(c.id), ontoggle: e => e.target.open ? openCards.add(c.id) : openCards.delete(c.id) },
       h("summary", { className: "small" }, "Ajustar tiempos, efectos y subtítulos"),
       h("div", { className: "times" }, time("start", "Empieza (segundo)"), time("end", "Termina (segundo)")),
-      check("zoom", "Zooms"), check("cut_silence", "Cortar silencios"), check("show_title", "Mostrar título"),
+      check("zoom", "Zooms"), check("cut_silence", "Cortar silencios"), check("show_title", "Mostrar título"), check("mute", "Censurar palabras"),
       h("p", { className: "muted small" }, "Subtítulos: corregí lo que se haya entendido mal."),
       h("div", { className: "lines" }, lines.map(([s, i]) => h("input", { type: "text", value: s.text, disabled: busy, "aria-label": `Subtítulo en ${clock(s.start)}`,
         onchange: act(async e => { await api(`projects/${project.id}/text`, { index: i, text: e.target.value }); s.text = e.target.value; toast("Subtítulo guardado."); }) })))));

@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-from app import moments, render, transcribe, youtube
+from app import moments, mute, render, transcribe, youtube
 from app.config import MAX_CLIP, Settings
 from app.subtitles import retime
 
@@ -52,6 +52,27 @@ class Store:
                 log.exception("Falló un trabajo")
                 if pid in self.items:
                     self.update(pid, status="error", error=str(exc)[:500])
+
+    # --- Palabras a silenciar ---
+
+    def word_list(self) -> str:
+        file = self.cfg.data_dir / "palabras.txt"
+        return file.read_text(encoding="utf-8") if file.exists() else mute.DEFAULT
+
+    def save_word_list(self, text: str) -> None:
+        (self.cfg.data_dir / "palabras.txt").write_text(text, encoding="utf-8")
+
+    def muted_words(self, pid: str) -> dict[str, list[str]]:
+        """Qué se silencia en cada momento, para mostrarlo antes de generar."""
+        rules, words = mute.parse(self.word_list()), self.words(pid)
+        out = {}
+        for clip in self.items[pid]["clips"]:
+            inside = [w for w in words if clip["start"] <= (w["start"] + w["end"]) / 2 <= clip["end"]]
+            out[clip["id"]] = [inside[i]["text"].strip(".,;:!?¡¿") for i in sorted(mute.find(inside, rules))]
+        return out
+
+    def words(self, pid: str) -> list[dict]:
+        return [{**w, "first": i == 0} for s in self.items[pid]["segments"] or [] for i, w in enumerate(s["words"])]
 
     def folder(self, pid: str) -> Path:
         return self.root / pid
@@ -146,7 +167,7 @@ class Store:
     def _new_clip(start: float, end: float, title: str = "", reason: str = "", score: int = 0) -> dict:
         return {"id": uuid.uuid4().hex[:8], "start": start, "end": end, "title": title, "reason": reason,
                 "score": score, "status": "propuesto", "progress": 0, "error": "", "output": "", "result": None,
-                "zoom": True, "cut_silence": True, "show_title": True}
+                "zoom": True, "cut_silence": True, "show_title": True, "mute": True}
 
     def add_clip(self, pid: str, start: float) -> dict:
         end = min(self.items[pid]["info"]["duration"], start + 30)
@@ -166,7 +187,7 @@ class Store:
             if not 1 <= end - start <= MAX_CLIP + 0.01:
                 raise ValueError(f"El short tiene que durar entre 1 y {int(MAX_CLIP)} segundos.")
             clip.update(start=round(start, 2), end=round(end, 2))
-            for key in ("title", "zoom", "cut_silence", "show_title", "status"):
+            for key in ("title", "zoom", "cut_silence", "show_title", "mute", "status"):
                 if key in changes:
                     clip[key] = changes[key]
             self.save(self.items[pid])
@@ -189,10 +210,11 @@ class Store:
             return
         project, clip = self.items[pid], self.clip(pid, cid)
         self.update_clip(pid, cid, status="generando")
-        words = [{**w, "first": i == 0} for s in project["segments"] for i, w in enumerate(s["words"])]
+        words = self.words(pid)
         try:
             out = render.free_name(self.cfg.output_dir, clip["title"] or project["title"])
             result = render.render(Path(project["source"]), project["info"], dict(clip), words, out, self.cfg.font,
+                                   mute.parse(self.word_list()),
                                    lambda p: self.update_clip(pid, cid, persist=False, progress=p))
             self.update_clip(pid, cid, status="listo", progress=1, output=str(out), result=result)
         except Exception as exc:  # noqa: BLE001
