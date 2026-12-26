@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 
 DEFAULT = """puto
 puta
@@ -51,6 +52,7 @@ tortur*
 """
 
 
+@lru_cache(maxsize=50_000)
 def normal(text: str) -> str:
     """Minúsculas, sin signos y sin acentos (la ñ se conserva)."""
     text = text.lower().replace("ñ", "\0")

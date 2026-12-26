@@ -1,6 +1,7 @@
 "use strict";
 const view = document.getElementById("view");
 const ENGINE = { claude: "Claude, con tu suscripción", ollama: "IA de tu PC (Ollama)", basico: "Básico, sin IA", pegar: "Respuesta pegada" };
+const STEPS = ["Bajando el vlog de YouTube", "Preparando la vista previa", "Escuchando y transcribiendo", "Buscando los mejores momentos"];
 let state = null, project = null, selected = null, timer = null, stopAt = null, lastDraw = "";
 
 // Crea un elemento. El texto siempre va como texto, nunca como HTML.
@@ -41,6 +42,7 @@ async function home() {
   const start = body => act(async () => { location.hash = (await api("projects", body())).id; });
   const go = start(() => ({ url: url.value }));
   url.addEventListener("keydown", e => { if (e.key === "Enter") go(e); });
+  const vocab = h("textarea", { value: (await api("vocabulary").catch(() => ({ text: "" }))).text, "aria-label": "Palabras que usás en tus vlogs" });
   const words = h("textarea", { value: (await api("words")).text, "aria-label": "Palabras a censurar" });
   const path = h("input", { type: "text", placeholder: "D:\\videitos\\…\\video.mp4", "aria-label": "Ruta del archivo" });
   show(
@@ -55,6 +57,9 @@ async function home() {
       : h("p", {}, "No hay videos en esta carpeta."),
     h("details", {}, h("summary", {}, "Usar un archivo de otra carpeta"),
       h("div", { className: "row" }, path, h("button", { onclick: start(() => ({ file: path.value })) }, "Usar este archivo"))),
+    h("details", {}, h("summary", {}, "Palabras que usás en tus vlogs"),
+      h("p", { className: "muted small" }, "Ayudan a transcribir mejor. Sumá nombres de amigos, lugares y expresiones, separados por comas. Vale para los próximos vlogs."),
+      vocab, h("button", { onclick: act(async () => { await api("vocabulary", { text: vocab.value }); toast("Vocabulario guardado."); }) }, "Guardar vocabulario")),
     h("details", {}, h("summary", {}, "Palabras que se censuran"),
       h("p", { className: "muted small" }, "A estas palabras se les corta un pedacito del audio y del subtítulo (p*to): no se escuchan enteras, pero se entienden. TikTok no publica una lista oficial, así que ajustala a lo que te pase. Una palabra o frase por línea. Con * al final vale cualquier terminación. Las que empiezan con # están apagadas."),
       words, h("button", { onclick: act(async () => { await api("words", { text: words.value }); toast("Lista guardada."); }) }, "Guardar lista")),
@@ -78,6 +83,47 @@ async function open(id) {
 }
 const refresh = () => { lastDraw = ""; document.activeElement?.blur(); return open(project.id); };
 
+const span = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, "0")} s`;
+// Los cuatro pasos, con el tiempo que llevó cada uno y lo que falta del actual
+function stages(p) {
+  const times = p.times || [], now = p.now || Date.now() / 1000, spent = {};
+  times.forEach(([step, at], i) => { spent[step] = (spent[step] || 0) + ((times[i + 1]?.[1] ?? now) - at); });
+  const steps = p.url ? STEPS : STEPS.slice(1), current = steps.indexOf(p.step);
+  return h("div", {},
+    current < 0 ? h("p", {}, "En espera: hay otro trabajo antes.") : null,
+    h("ol", { className: "stages" }, steps.map((s, i) => {
+      const on = i === current, used = spent[s], left = on && p.progress > 0.05 && used > 5 ? used * (1 - p.progress) / p.progress : 0;
+      return h("li", { className: on ? "on" : i < current ? "done" : "" },
+        h("div", { className: "top" }, h("span", {}, s),
+          h("span", { className: "muted small" }, on ? `${p.progress > 0 ? Math.floor(p.progress * 100) + " %, " : ""}${used ? span(used) : ""}`
+            : i < current ? (used ? `Listo en ${span(used)}` : "Listo") : "Pendiente")),
+        on ? h("progress", p.progress > 0 ? { value: p.progress, max: 1 } : {}) : null,
+        left ? h("p", { className: "muted small" }, `Faltan unos ${span(left)} de este paso.`) : null);
+    })),
+    times.length ? h("p", { className: "muted small" }, `Tiempo total: ${span(now - times[0][1])}.`) : null);
+}
+
+// Uso de la PC en vivo. Se actualiza solo mientras está en pantalla.
+const pc = h("section", { className: "pc", "aria-label": "Uso de la PC" });
+async function measure() {
+  if (pc.isConnected && !document.hidden) {
+    try {
+      const s = await api("stats");
+      const meter = (name, percent, detail) => h("div", {}, h("div", { className: "top small" }, h("span", {}, name), h("span", { className: "muted" }, detail)),
+        percent === null ? null : h("meter", { min: 0, max: 100, value: percent, "aria-label": name }));
+      pc.replaceChildren(h("h2", {}, "Tu PC ahora"), h("div", { className: "meters" },
+        meter("Procesador", s.cpu, `${Math.round(s.cpu)} %`),
+        meter("Memoria", s.ram.percent, `${s.ram.used} de ${s.ram.total} GB`),
+        s.gpu ? meter("Placa de video", s.gpu.percent, `${Math.round(s.gpu.percent)} %`) : "",
+        s.gpu ? meter("Memoria de la placa", 100 * s.gpu.used / s.gpu.total, `${s.gpu.used} de ${s.gpu.total} GB`) : "",
+        meter("Discos", null, `Lee ${Math.round(s.disk.read)} MB/s, escribe ${Math.round(s.disk.write)} MB/s`)),
+        h("p", { className: "muted small" }, "Es el uso total, con todos tus programas."));
+    } catch { pc.replaceChildren(); }
+  }
+  setTimeout(measure, 2000);
+}
+measure();
+
 function draw() {
   const p = project;
   if (p.status !== "listo") {
@@ -85,8 +131,8 @@ function draw() {
       p.status === "error"
         ? h("div", {}, h("p", { className: "bad" }, p.error),
             h("button", { className: "primary", onclick: act(async () => { await api(`projects/${p.id}/retry`, {}); await refresh(); }) }, "Reintentar"))
-        : h("div", {}, h("p", {}, p.step + "…"), h("progress", p.progress > 0 ? { value: p.progress, max: 1 } : {}),
-            h("p", { className: "muted small" }, "Un vlog largo puede tardar varios minutos. Podés dejar esta página abierta y volver.")));
+        : h("div", {}, stages(p),
+            h("p", { className: "muted small" }, "Podés cerrar esta página y volver más tarde, pero dejá abierta la ventana negra."), pc));
     return;
   }
   const old = view.querySelector(".player");
@@ -103,18 +149,21 @@ function draw() {
     gone ? h("p", { className: "small" }, h("button", { onclick: act(async () => {
       for (const c of p.clips) if (c.status === "descartado") await api(`projects/${p.id}/clips/${c.id}`, { status: "propuesto" });
       await refresh(); }) }, `Recuperar descartados (${gone})`)) : null,
-    more());
+    more(), again());
   const top = window.scrollY;
   show(h("h1", {}, p.title),
     h("p", { className: "muted" }, `${shown.length} momentos. Elegidos con: ${ENGINE[p.used] || p.used}.`),
-    h("div", { className: "work" }, player, list));
+    h("div", { className: "work" }, player, list), p.clips.some(c => ["en cola", "generando"].includes(c.status)) ? pc : null);
   window.scrollTo(0, top);
 }
 
 function makePlayer() {
   const video = h("video", { controls: true, preload: "metadata", src: `/api/projects/${project.id}/proxy` });
   video.addEventListener("timeupdate", () => { if (stopAt !== null && video.currentTime >= stopAt) { video.pause(); stopAt = null; } });
-  const box = h("div", { className: "player" }, video,
+  const wait = h("p", { className: "small", hidden: true }, "Cargando el video…");
+  for (const e of ["waiting", "seeking", "loadstart"]) video.addEventListener(e, () => { wait.hidden = false; });
+  for (const e of ["playing", "seeked", "canplay", "error"]) video.addEventListener(e, () => { wait.hidden = true; });
+  const box = h("div", { className: "player" }, video, wait,
     h("p", { className: "muted small" }, "Acá ves el vlog original. El encuadre vertical y los subtítulos aparecen al generar el short."),
     h("button", { onclick: act(async () => {
       if (video.classList.contains("tall")) throw new Error("Tocá Ver momento en alguna propuesta para volver al vlog.");
@@ -140,34 +189,46 @@ function card(c) {
   const check = (key, label) => h("label", { className: "check" },
     h("input", { type: "checkbox", checked: c[key] !== false, disabled: busy, onchange: e => save(() => ({ [key]: e.target.checked }))(e) }), label);
   const lines = project.segments.map((s, i) => [s, i]).filter(([s]) => s.end > c.start + .2 && s.start < c.end - .2);
+  const doubtful = s => s.words.some(w => w.p !== undefined && w.p < 0.4);
+  const unsure = lines.filter(([s]) => doubtful(s)).length;
   const make = act(async () => { await api(base + "/make", {}); await refresh(); });
-  return h("article", { className: "clip" + (selected === c.id ? " active" : "") },
+  const box = h("article", { className: "clip" + (selected === c.id ? " active" : "") },
     h("div", { className: "top muted small" }, h("span", {}, `${clock(c.start)} a ${clock(c.end)}, `, length),
       c.score ? h("span", {}, `Puntaje ${c.score} de 10`) : null),
     h("label", { className: "field" }, "Título al inicio",
       h("input", { type: "text", value: c.title, maxLength: 80, disabled: busy, onchange: e => save(() => ({ title: e.target.value }))(e) })),
     c.reason ? h("p", { className: "reason small" }, c.reason) : null,
     c.mute !== false && project.muted?.[c.id]?.length ? h("p", { className: "small" }, `Se censuran: ${project.muted[c.id].join(", ")}`) : null,
+    unsure && !busy ? h("p", { className: "small" }, `${unsure} ${unsure === 1 ? "frase para revisar" : "frases para revisar"} en los subtítulos.`) : null,
     c.status === "listo" ? h("p", { className: "ok small" }, `Listo: ${c.output.split("\\").pop()} (${c.result.duration} s). Ya está en tu carpeta de shorts.`) : null,
     c.status === "error" ? h("p", { className: "bad small" }, c.error) : null,
     busy ? h("div", {}, h("p", { className: "small" }, c.status === "en cola" ? "En cola…" : "Generando el short…"),
       h("progress", { value: c.progress, max: 1 })) : null,
     h("div", { className: "row" },
-      h("button", { onclick: () => { selected = c.id; view.querySelectorAll(".clip").forEach(x => x.classList.remove("active"));
+      h("button", { onclick: () => { selected = c.id; view.querySelectorAll(".clip").forEach(x => x.classList.toggle("active", x.dataset.id === c.id));
         play(`/api/projects/${project.id}/proxy`, c.start, c.end); } }, "Ver momento"),
       c.status === "listo" ? h("button", { onclick: () => play(`/api/${base}/video?n=${encodeURIComponent(c.output)}`, 0, null) }, "Ver short") : null,
       busy ? null : h("button", { className: c.status === "listo" ? "" : "primary", onclick: make }, c.status === "listo" ? "Generar otra versión" : "Aprobar y generar"),
-      busy || c.status === "listo" ? null : h("button", { onclick: save(() => ({ status: "descartado" })) }, "Descartar")),
+      busy || c.status === "listo" ? null : h("button", { onclick: async () => {
+        c.status = "descartado"; draw();  // se saca al toque y se guarda después
+        try { await api(base, { status: "descartado" }); lastDraw = ""; } catch (e) { c.status = "propuesto"; draw(); toast(e.message); } } }, "Descartar")),
     h("details", { open: openCards.has(c.id), ontoggle: e => e.target.open ? openCards.add(c.id) : openCards.delete(c.id) },
       h("summary", { className: "small" }, "Ajustar tiempos, efectos y subtítulos"),
       h("div", { className: "times" }, time("start", "Empieza (segundo)"), time("end", "Termina (segundo)")),
       check("zoom", "Zooms"), check("cut_silence", "Cortar silencios"), check("show_title", "Mostrar título"), check("mute", "Censurar palabras"),
-      h("p", { className: "muted small" }, "Subtítulos: corregí lo que se haya entendido mal."),
-      h("div", { className: "lines" }, lines.map(([s, i]) => h("input", { type: "text", value: s.text, disabled: busy, "aria-label": `Subtítulo en ${clock(s.start)}`,
+      h("p", { className: "muted small" }, "Subtítulos: corregí lo que se haya entendido mal." + (unsure ? " Las frases con borde amarillo tienen palabras que no se escucharon bien." : "")),
+      h("div", { className: "lines" }, lines.map(([s, i]) => h("input", { type: "text", value: s.text, disabled: busy, className: doubtful(s) ? "doubt" : "", "aria-label": `Subtítulo en ${clock(s.start)}`,
         onchange: act(async e => { await api(`projects/${project.id}/text`, { index: i, text: e.target.value }); s.text = e.target.value; toast("Subtítulo guardado."); }) })))));
+  box.dataset.id = c.id;
+  return box;
 }
 const openCards = new Set();
 
+function again() {
+  return h("details", {}, h("summary", {}, "Transcribir de nuevo"),
+    h("p", { className: "muted small" }, "Sirve si sumaste vocabulario o si los subtítulos salieron mal. Se pierden las correcciones a mano y las propuestas sin generar. Los shorts ya hechos quedan."),
+    h("button", { onclick: act(async () => { await api(`projects/${project.id}/retranscribe`, {}); await refresh(); }) }, "Transcribir de nuevo"));
+}
 function more() {
   const engine = h("select", { "aria-label": "Con qué buscar" }, Object.entries(state.engines).map(([k, ok]) =>
     h("option", { value: k, disabled: !ok }, ENGINE[k] + (ok ? "" : " (no instalado)"))));

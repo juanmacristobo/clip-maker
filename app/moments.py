@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import urllib.error
 import urllib.request
+from typing import Callable
 
 from app.config import MAX_CLIP, MIN_CLIP, Settings
 
@@ -209,14 +210,18 @@ FRAGMENTO
 """
 
 
-def ask_ollama(cfg: Settings, segments: list[dict]) -> list[dict]:
+def ask_ollama(cfg: Settings, segments: list[dict], on_progress: Callable[[float], None]) -> list[dict]:
     """Un modelo chico se pierde eligiendo líneas de un texto largo. Por eso la app arma los tramos
     y el modelo puntúa y titula de a uno, así no mezcla lo que pasa en uno con otro."""
     found: list[dict] = []
-    for first, last in candidates(segments):
+    options = candidates(segments)
+    for n, (first, last) in enumerate(options, 1):
+        on_progress((n - 1) / len(options))
         text = " ".join(s["text"] for s in segments[first:last + 1])
         body = json.dumps({
             "model": cfg.ollama_model, "stream": False, "think": False, "format": PICK_SCHEMA,
+            # Al terminar el último, el modelo sale de la memoria (ocupa unos 7 GB)
+            "keep_alive": "5m" if n < len(options) else 0,
             "options": {"temperature": 0.2, "num_ctx": 2048, "num_predict": 250},
             "messages": [{"role": "user", "content": PICK.format(text=text)}],
         }).encode()
@@ -259,13 +264,14 @@ def ask_basic(segments: list[dict]) -> list[dict]:
     return out
 
 
-def propose(cfg: Settings, segments: list[dict], duration: float, engine: str = "auto") -> tuple[list[dict], str]:
+def propose(cfg: Settings, segments: list[dict], duration: float, engine: str = "auto",
+            on_progress: Callable[[float], None] = lambda _: None) -> tuple[list[dict], str]:
     if not segments:
         return [], engine
     if engine == "auto":
         ready = engines(cfg)
         engine = next(e for e in ("claude", "ollama", "basico") if ready[e])
-    ask = {"ollama": lambda: ask_ollama(cfg, segments), "claude": lambda: ask_claude(cfg, segments),
+    ask = {"ollama": lambda: ask_ollama(cfg, segments, on_progress), "claude": lambda: ask_claude(cfg, segments),
            "basico": lambda: ask_basic(segments)}[engine]
     clips = to_clips(ask(), segments, duration)
     if engine != "claude":  # vienen ordenados por puntaje: quedan los mejores según el largo del vlog

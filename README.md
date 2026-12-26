@@ -5,7 +5,7 @@ Vos pasás el vlog, la app propone momentos y solo genera los que aprobás. No p
 
 ## Cómo se usa
 
-1. Doble clic en `iniciar.bat`. Se abre `http://localhost:8010`. Dejá la ventana negra abierta.
+1. Doble clic en `iniciar.bat`. Se abre `http://127.0.0.1:8010`. Dejá la ventana negra abierta.
 2. Pegá el link de tu vlog de YouTube o elegí un archivo de tu carpeta.
 3. Mirá cada momento propuesto. Podés cambiar el título, los tiempos y los subtítulos, o descartarlo.
 4. Tocá **Aprobar y generar**. El short queda en tu carpeta `editados`, y Clip Uploader lo detecta solo.

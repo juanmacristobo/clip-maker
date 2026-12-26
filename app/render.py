@@ -43,7 +43,7 @@ def probe(video: Path) -> dict:
     return {"width": w, "height": h, "fps": round(max(fps, 23.976), 3), "duration": float(data["format"]["duration"])}
 
 
-def make_proxy(video: Path, out: Path) -> None:
+def make_proxy(video: Path, out: Path, duration: float = 0, on_progress: Callable[[float], None] = lambda _: None) -> None:
     """Copia liviana de 720p para verla en el navegador. Prueba primero todo en la placa de video."""
     part = out.with_name("proxy.part.mp4")
     gpu = ["-c:v", "h264_nvenc", "-cq", "28", "-g", "50"]
@@ -52,14 +52,22 @@ def make_proxy(video: Path, out: Path) -> None:
             (["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"], "scale_cuda=-2:720:format=yuv420p", gpu),
             (["-hwaccel", "auto"], "scale=-2:720,format=yuv420p", gpu),
             ([], "scale=-2:720,format=yuv420p", cpu)):
-        done = subprocess.run(
+        proc = subprocess.Popen(
             ["ffmpeg", "-v", "error", "-y", *before, "-i", str(video), "-map", "0:v:0", "-map", "0:a:0",
-             "-vf", scale, *codec, "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart", str(part)],
-            capture_output=True)
-        if done.returncode == 0:
+             "-vf", scale, *codec, "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart",
+             "-progress", "pipe:1", "-nostats", str(part)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        problems: list[str] = []
+        for line in proc.stdout:
+            key, _, value = line.strip().partition("=")
+            if key == "out_time_us" and value.isdigit() and duration:
+                on_progress(min(1.0, int(value) / 1e6 / duration))
+            elif not value:
+                problems.append(line.strip())
+        if proc.wait() == 0:
             os.replace(part, out)
             return
-    raise RuntimeError(f"No pude preparar la vista previa: {done.stderr.decode(errors='replace')[-300:]}")
+    raise RuntimeError(f"No pude preparar la vista previa: {' '.join(problems)[-300:]}")
 
 
 def load_audio(video: Path, start: float, length: float) -> np.ndarray:

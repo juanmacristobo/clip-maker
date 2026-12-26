@@ -75,7 +75,7 @@ def retime(segment: dict, text: str) -> dict:
     new = text.split()
     old = segment["words"]
     if len(new) == len(old):
-        words = [{**w, "text": t} for w, t in zip(old, new)]
+        words = [{**w, "text": t, "p": 1.0} for w, t in zip(old, new)]
     else:
         start = old[0]["start"] if old else segment["start"]
         end = old[-1]["end"] if old else segment["end"]

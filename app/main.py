@@ -5,6 +5,7 @@ import logging
 import os
 import socket
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app import moments, youtube
+from app import moments, stats, youtube
 from app.config import MAX_CLIP, VIDEO_EXT, Settings, load_settings
 from app.projects import Store
 
@@ -114,12 +115,20 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
 
     @app.get("/api/projects/{pid}")
     def get_project(pid: str):
-        return project(pid) | {"muted": store.muted_words(pid)}
+        return project(pid) | {"muted": store.muted_words(pid), "now": time.time()}
 
     @app.post("/api/projects/{pid}/retry")
     def retry(pid: str):
         if project(pid)["status"] != "error":
             raise HTTPException(409, "Este vlog no tiene un error para reintentar.")
+        store.retry(pid)
+        return {"ok": True}
+
+    @app.post("/api/projects/{pid}/retranscribe")
+    def retranscribe(pid: str):
+        if any(c["status"] in ("en cola", "generando") for c in ready(pid)["clips"]):
+            raise HTTPException(409, "Esperá a que terminen de generarse los shorts.")
+        store.update(pid, segments=None)
         store.retry(pid)
         return {"ok": True}
 
@@ -188,6 +197,19 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
             raise HTTPException(404, "El archivo ya no está en la carpeta.")
         return FileResponse(output, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/stats")
+    def pc_stats():
+        return stats.read()
+
+    @app.get("/api/vocabulary")
+    def vocabulary():
+        return {"text": store.vocabulary()}
+
+    @app.post("/api/vocabulary")
+    def save_vocabulary(body: Words):
+        store.save_vocabulary(body.text)
+        return {"ok": True}
+
     @app.get("/api/words")
     def words():
         return {"text": store.word_list()}
@@ -215,7 +237,7 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
 def run() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     cfg = load_settings()
-    url = f"http://localhost:{cfg.port}"
+    url = f"http://127.0.0.1:{cfg.port}"  # con "localhost" Windows pierde 0,2 s en cada conexión nueva
     with socket.socket() as probe:
         probe.settimeout(0.5)
         if probe.connect_ex(("127.0.0.1", cfg.port)) == 0:

@@ -103,7 +103,7 @@ def test_free_name_never_overwrites(tmp_path):
 
 @pytest.fixture
 def client(tmp_path):
-    cfg = Settings(0, tmp_path / "data", tmp_path / "vlogs", tmp_path / "out", "x", "http://127.0.0.1:1", "x", "no-existe", "Arial")
+    cfg = Settings(0, tmp_path / "data", tmp_path / "vlogs", tmp_path / "out", tmp_path / "yt", "x", "http://127.0.0.1:1", "x", "no-existe", "Arial")
     app = create_app(cfg, start_worker=False)
     return TestClient(app)
 
@@ -124,6 +124,7 @@ def test_api_flow(client):
     client.post(base + "/make", json={})
     assert client.post(base, json={"title": "otro"}).status_code == 400
     # Al reabrir la app, lo que quedó a medias se puede volver a aprobar
+    store.flush()
     again = type(store)(store.cfg)
     assert again.items[pid]["clips"][0]["status"] == "propuesto"
 
@@ -163,3 +164,27 @@ def test_word_list_is_saved(client):
     store.update(pid, status="listo", segments=SEGMENTS, info={"duration": 120.0})
     clip = store.add_clip(pid, 0)
     assert client.get(f"/api/projects/{pid}").json()["muted"][clip["id"]] == ["vlog"] * 5
+
+
+def test_phrases_are_short_and_keep_every_word():
+    from app.transcribe import Word, phrases
+    text = ("Pobre Maxi, es el trauma de muchos niños como yo, buscar a su familia. ¿Dónde están? " + "bla " * 30).split()
+    words = [Word(i * .3, i * .3 + .25, t) for i, t in enumerate(text)]
+    found = phrases(words)
+    assert [w.text for s in found for w in s.words] == text
+    assert max(len(s.words) for s in found) <= 14
+    assert "¿Dónde están?" in [s.text for s in found]
+
+
+def test_live_stats(client):
+    found = client.get("/api/stats").json()
+    assert 0 <= found["cpu"] <= 100 and found["ram"]["total"] > 0 and "gpu" in found
+
+
+def test_step_times_are_recorded(client):
+    store = client.app.state.store
+    pid = client.post("/api/projects", json={"url": "https://youtu.be/dQw4w9WgXcQ"}).json()["id"]
+    store.update(pid, step="Preparando la vista previa")
+    store.update(pid, persist=False, progress=0.5)
+    found = client.get(f"/api/projects/{pid}").json()
+    assert [t[0] for t in found["times"]] == ["Preparando la vista previa"] and found["now"] >= found["times"][0][1]

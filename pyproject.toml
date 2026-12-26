@@ -11,6 +11,7 @@ dependencies = [
     "nvidia-cublas-cu12; sys_platform == 'win32'",
     "nvidia-cudnn-cu12>=9,<10; sys_platform == 'win32'",
     "yt-dlp[default]>=2026.12.12",
+    "psutil>=6",
     "opencv-python-headless>=5.1.0.95",
 ]
 
