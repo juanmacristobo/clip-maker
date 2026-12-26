@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 import threading
 import webbrowser
 from pathlib import Path
@@ -201,6 +202,12 @@ def run() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     cfg = load_settings()
     url = f"http://localhost:{cfg.port}"
+    with socket.socket() as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex(("127.0.0.1", cfg.port)) == 0:
+            print(f"\n  Clip Maker ya está abierto (o el puerto {cfg.port} está ocupado). Abro {url}\n")
+            webbrowser.open(url)
+            return
     print(f"\n  Clip Maker está en {url}\n  Dejá esta ventana abierta mientras lo usás.\n")
     if os.environ.get("NO_BROWSER") != "1":
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
