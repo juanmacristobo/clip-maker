@@ -43,14 +43,18 @@ def probe(video: Path) -> dict:
 
 
 def make_proxy(video: Path, out: Path) -> None:
-    """Copia liviana de 720p para verla en el navegador."""
-    common = ["-map", "0:v:0", "-map", "0:a:0", "-vf", "scale=-2:720,format=yuv420p",
-              "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart"]
+    """Copia liviana de 720p para verla en el navegador. Prueba primero todo en la placa de video."""
     part = out.with_name("proxy.part.mp4")
-    for codec in (["-c:v", "h264_nvenc", "-cq", "28", "-g", "50"],
-                  ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", "50"]):
-        done = subprocess.run(["ffmpeg", "-v", "error", "-y", "-hwaccel", "auto", "-i", str(video), *common, *codec, str(part)],
-                              capture_output=True)
+    gpu = ["-c:v", "h264_nvenc", "-cq", "28", "-g", "50"]
+    cpu = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", "50"]
+    for before, scale, codec in (
+            (["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"], "scale_cuda=-2:720:format=yuv420p", gpu),
+            (["-hwaccel", "auto"], "scale=-2:720,format=yuv420p", gpu),
+            ([], "scale=-2:720,format=yuv420p", cpu)):
+        done = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", *before, "-i", str(video), "-map", "0:v:0", "-map", "0:a:0",
+             "-vf", scale, *codec, "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart", str(part)],
+            capture_output=True)
         if done.returncode == 0:
             os.replace(part, out)
             return

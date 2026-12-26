@@ -1,0 +1,57 @@
+# Clip Maker
+
+Convierte vlogs largos en shorts verticales con subtítulos, desde tu PC y sin pagar nada.
+Vos pasás el vlog, la app propone momentos y solo genera los que aprobás. No publica nada.
+
+## Cómo se usa
+
+1. Doble clic en `iniciar.bat`. Se abre `http://localhost:8010`. Dejá la ventana negra abierta.
+2. Pegá el link de tu vlog de YouTube o elegí un archivo de tu carpeta.
+3. Mirá cada momento propuesto. Podés cambiar el título, los tiempos y los subtítulos, o descartarlo.
+4. Tocá **Aprobar y generar**. El short queda en tu carpeta `editados`, y Clip Uploader lo detecta solo.
+
+Cada short dura hasta 40 segundos y sale en 1080x1920. Nunca se modifica el vlog original ni se pisa un
+short que ya existe.
+
+## Qué hace con el video
+
+- **Encuadre:** si hay una persona, la sigue en pantalla completa. Si hay varias separadas, muestra a todas
+  sobre un fondo desenfocado. Si no hay caras, usa un cuadro más ancho para no perder lo que se ve.
+- **Subtítulos:** en español, con la palabra que se está diciendo en amarillo.
+- **Título** chico al inicio, **zooms** en comienzos de frase y **cortes de silencio**. Se apagan por short.
+- **Volumen** parejo, al nivel que usan las redes. No agrega música.
+
+## Quién elige los momentos
+
+La app usa la primera opción que esté disponible. En **Buscar momentos de nuevo** podés elegir otra.
+
+| Opción | Qué necesita |
+|---|---|
+| Claude | Claude Code instalado y tu suscripción activa |
+| IA de tu PC | [Ollama](https://ollama.com/download) y un modelo: `ollama pull qwen3:8b` (unos 5 GB) |
+| Básico | Nada. Usa reglas simples, así que elige peor |
+| Copiar y pegar | Cualquier chat de IA: copiás el pedido y pegás la respuesta |
+
+La transcripción, el encuadre y los subtítulos corren siempre en tu PC, sin suscripción.
+
+## Instalación
+
+Necesita Windows, [uv](https://docs.astral.sh/uv/), FFmpeg y Node.js (para los links de YouTube).
+La primera vez baja las librerías y el modelo de voz, que ocupan unos 4 GB. Con placa NVIDIA va mucho más rápido.
+
+Para cambiar carpetas u otras opciones, copiá `.env.example` como `.env`.
+
+## Si algo falla
+
+- **Un link de YouTube no baja:** YouTube cambia seguido. Actualizá con `uv lock --upgrade-package yt-dlp`
+  y volvé a abrir la app. También podés usar el archivo del vlog.
+- **Videos privados:** no se pueden bajar. Ponelos como «no listado».
+
+Bajá solo videos tuyos o que tengas permiso para usar.
+
+## Desarrollo
+
+`uv run pytest` corre las pruebas. El código está en `app/`: `transcribe` (voz a texto), `moments` (elección),
+`reframe` (encuadre), `subtitles`, `render` (video final), `projects` (cola de trabajos) y `main` (servidor).
+
+El detector de caras es [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), con licencia MIT.

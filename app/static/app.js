@@ -31,6 +31,7 @@ const act = fn => async e => {
   try { await fn(e); } catch (err) { toast(err.message === "Failed to fetch" ? "Clip Maker está cerrado. Abrilo con iniciar.bat." : err.message); }
   if (b) b.disabled = false;
 };
+const show = (...kids) => view.replaceChildren(...kids.flat().filter(Boolean));
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 async function home() {
@@ -41,7 +42,7 @@ async function home() {
   const go = start(() => ({ url: url.value }));
   url.addEventListener("keydown", e => { if (e.key === "Enter") go(e); });
   const path = h("input", { type: "text", placeholder: "D:\\videitos\\…\\video.mp4", "aria-label": "Ruta del archivo" });
-  view.replaceChildren(
+  show(
     h("h1", {}, "¿De qué vlog sacamos shorts?"),
     h("p", { className: "muted" }, "Pegá un link o elegí un archivo. Te propongo momentos y vos decidís cuáles se generan."),
     h("div", { className: "row" }, url, h("button", { className: "primary", onclick: go }, "Usar este link")),
@@ -76,7 +77,7 @@ const refresh = () => { lastDraw = ""; document.activeElement?.blur(); return op
 function draw() {
   const p = project;
   if (p.status !== "listo") {
-    view.replaceChildren(h("h1", {}, p.title),
+    show(h("h1", {}, p.title),
       p.status === "error"
         ? h("div", {}, h("p", { className: "bad" }, p.error),
             h("button", { className: "primary", onclick: act(async () => { await api(`projects/${p.id}/retry`, {}); await refresh(); }) }, "Reintentar"))
@@ -100,7 +101,7 @@ function draw() {
       await refresh(); }) }, `Recuperar descartados (${gone})`)) : null,
     more());
   const top = window.scrollY;
-  view.replaceChildren(h("h1", {}, p.title),
+  show(h("h1", {}, p.title),
     h("p", { className: "muted" }, `${shown.length} momentos. Elegidos con: ${ENGINE[p.used] || p.used}.`),
     h("div", { className: "work" }, player, list));
   window.scrollTo(0, top);

@@ -121,7 +121,7 @@ def _int(value, default: int) -> int:
 
 def ollama_models(cfg: Settings) -> list[str]:
     try:
-        with urllib.request.urlopen(f"{cfg.ollama_url}/api/tags", timeout=2) as res:
+        with urllib.request.urlopen(f"{cfg.ollama_url}/api/tags", timeout=0.5) as res:
             return [m["name"] for m in json.load(res).get("models", [])]
     except (OSError, ValueError):
         return []

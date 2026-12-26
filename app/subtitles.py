@@ -17,7 +17,7 @@ YCbCr Matrix: TV.709
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Sub,{font},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,7,2,5,90,90,0,1
-Style: Titulo,Segoe UI Semibold,58,&H00FFFFFF,&H00FFFFFF,&H50000000,&H78000000,0,0,0,0,100,100,0,0,1,3,2,8,70,70,250,1
+Style: Titulo,Segoe UI Semibold,66,&H00FFFFFF,&H00FFFFFF,&H50000000,&H78000000,0,0,0,0,100,100,0,0,1,3,2,8,70,70,250,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -65,8 +65,8 @@ def build_ass(words: list[dict], title: str, duration: float, font: str) -> str:
             for j, other in enumerate(group):
                 text = clean(other["text"]).rstrip(".,;:")
                 parts.append(f"{{\\c{YELLOW}\\fscx107\\fscy107}}{text}{{\\c{WHITE}\\fscx100\\fscy100}}" if i == j else text)
-            pop = r"\fad(60,0)" if i == 0 else ""
-            events.append(f"Dialogue: 0,{stamp(start)},{stamp(end)},Sub,,0,0,0,,{{\\pos(540,1390){pop}}}{' '.join(parts)}")
+
+            events.append(f"Dialogue: 0,{stamp(start)},{stamp(end)},Sub,,0,0,0,,{{\\pos(540,1390)}}{' '.join(parts)}")
     return HEADER.format(font=font) + "\n".join(events) + "\n"
 
 
