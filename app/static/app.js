@@ -129,7 +129,7 @@ async function open(id) {
   try { project = await api("projects/" + id); } catch (e) { toast(e.message); return home(); }
   if (location.hash.slice(1) !== id) return;
   // No redibuja mientras estás escribiendo, ni si no cambió nada
-  const now = JSON.stringify(project), typing = view.querySelector("input:focus:not([type=checkbox]), textarea:focus");
+  const now = JSON.stringify(project), typing = [...view.querySelectorAll("input:focus:not([type=checkbox]), textarea:focus")].some(x => !x.closest(".player"));
   if (now !== lastDraw && !(typing && project.status === "listo")) { lastDraw = now; draw(); }
   const busy = project.status === "trabajando" || project.clips.some(c => c.writing || ["en cola", "generando"].includes(c.status));
   if (busy) timer = setTimeout(() => open(id), 1200);
@@ -210,8 +210,18 @@ function draw() {
     h("p", { className: "muted" }, `${shown.length} momentos. Elegidos con: ${ENGINE[p.used] || p.used}.`),
     h("div", { className: "work" }, player, list), p.clips.some(c => ["en cola", "generando"].includes(c.status)) ? pc : null);
   window.scrollTo(0, top);
-  if (player.contains(focused)) focused.focus({ preventScroll: true });  // para seguir recortando con el teclado
+  if (player.contains(focused)) { restoring = true; focused.focus({ preventScroll: true }); restoring = false; }  // para seguir recortando con el teclado
 }
+
+let restoring = false;
+// Las frases que caen dentro de un corte, para mostrarlas y corregirlas
+const linesIn = (start, end) => project.segments.map((s, i) => [s, i]).filter(([s]) => s.end > start + .2 && s.start < end - .2);
+const doubtful = s => s.words.some(w => w.p !== undefined && w.p < 0.4);
+const saveLine = (i, after) => act(async e => {
+  const text = e.target.value.trim();
+  if (!text) { e.target.value = project.segments[i].text; throw new Error("El subtítulo no puede quedar vacío."); }
+  await api(`projects/${project.id}/text`, { index: i, text }); project.segments[i].text = text; toast("Subtítulo guardado."); await after?.();
+});
 
 function makePlayer() {
   const video = h("video", { controls: true, preload: "metadata", src: `/api/projects/${project.id}/proxy` });
@@ -245,8 +255,7 @@ function card(c) {
     h("input", { type: "number", step: 0.1, min: 0, value: c[key], disabled: busy, onchange: e => save(() => ({ [key]: +e.target.value }))(e) }));
   const check = (key, label) => h("label", { className: "check" },
     h("input", { type: "checkbox", checked: c[key] !== false, disabled: busy, onchange: e => save(() => ({ [key]: e.target.checked }))(e) }), label);
-  const lines = project.segments.map((s, i) => [s, i]).filter(([s]) => s.end > c.start + .2 && s.start < c.end - .2);
-  const doubtful = s => s.words.some(w => w.p !== undefined && w.p < 0.4);
+  const lines = linesIn(c.start, c.end);
   const unsure = lines.filter(([s]) => doubtful(s)).length;
   const make = act(async () => { await api(base + "/make", {}); await refresh(); });
   const box = h("article", { className: "clip" + (selected === c.id ? " active" : "") },
@@ -282,12 +291,12 @@ function card(c) {
       h("p", { className: "muted small" }, "Se guardan al lado del short, para que Clip Uploader los cargue solos."),
       busy ? null : h("button", { disabled: !!c.writing, onclick: act(async () => { await api(base + "/write", {}); await refresh(); }) }, c.writing ? "Escribiendo…" : c.description ? "Proponer otros textos" : "Escribir textos")) : null,
     h("details", { open: openCards.has(c.id), ontoggle: e => e.target.open ? openCards.add(c.id) : openCards.delete(c.id) },
-      h("summary", { className: "small" }, "Ajustar tiempos, efectos y subtítulos"),
+      h("summary", { className: "small" }, "Tiempos, efectos y subtítulos"),
       h("div", { className: "times" }, time("start", "Empieza (segundo)"), time("end", "Termina (segundo)")),
       check("zoom", "Zooms"), check("cut_silence", "Cortar silencios"), check("show_title", "Mostrar título"), check("mute", "Censurar palabras"), look?.style.end_on ? check("end_card", "Tarjeta final") : null,
       h("p", { className: "muted small" }, "Subtítulos: corregí lo que se haya entendido mal." + (unsure ? " Las frases con borde amarillo tienen palabras que no se escucharon bien." : "")),
       h("div", { className: "lines" }, lines.map(([s, i]) => h("input", { type: "text", value: s.text, disabled: busy, className: doubtful(s) ? "doubt" : "", "aria-label": `Subtítulo en ${clock(s.start)}`,
-        onchange: act(async e => { await api(`projects/${project.id}/text`, { index: i, text: e.target.value }); s.text = e.target.value; toast("Subtítulo guardado."); }) })))));
+        onchange: saveLine(i) })))));
   box.dataset.id = c.id;
   return box;
 }

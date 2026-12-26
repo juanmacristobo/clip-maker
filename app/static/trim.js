@@ -47,6 +47,27 @@ async function openTrim(c) {
   t.box = h("div", { className: "trim" }, canvas, track, h("div", { className: "row" }, playing, now, label, h("button", { onclick: closeTrim }, "Cerrar")),
     h("p", { className: "muted small" }, "Arrastrá los bordes amarillos para recortar y la línea blanca para moverte por el video. También funcionan las flechas del teclado. Las partes claras son donde alguien habla."), note);
 
+  // Los subtítulos del corte, que se actualizan mientras movés los bordes
+  const subs = h("div", { className: "lines subs", role: "group", "aria-label": "Subtítulos de este corte" }), inputs = new Map();
+  const subsTitle = h("p", { className: "small" });
+  t.box.querySelector(".row").after(subsTitle, subs);
+  function sync() {
+    const lines = linesIn(t.start, t.end), current = project.clips.find(x => x.id === c.id), busy = ["en cola", "generando"].includes(current?.status);
+    if (current) t.clip = current;  // por si cambió el título en la tarjeta
+    if (lines.length !== inputs.size || lines.some(([, i]) => !inputs.has(i))) {
+      const old = new Map(inputs); inputs.clear();
+      for (const [s, i] of lines) inputs.set(i, old.get(i) || h("input", { type: "text", value: s.text, "aria-label": `Subtítulo en ${clock(s.start)}`,
+        onfocus: () => { if (restoring) return; video.pause(); seek(Math.max(t.start, project.segments[i].start) + .05); },
+        onchange: saveLine(i, async () => { lastDraw = ""; await open(project.id); }) }));
+      subs.replaceChildren(...inputs.values());
+      subsTitle.textContent = lines.length ? "Subtítulos de este corte. Tocá uno para verlo en el video y corregirlo." : "En este corte no se escuchó a nadie hablar.";
+    }
+    const at = t.want ?? video.currentTime;
+    for (const [s, i] of lines) { const el = inputs.get(i);
+      if (el !== document.activeElement && el.value !== s.text) el.value = s.text;
+      el.disabled = busy; el.className = (doubtful(s) ? "doubt" : "") + (at >= s.start && at < s.end ? " on" : ""); }
+  }
+
   let timer = null;
   function saveSoon() {
     clearTimeout(timer);
@@ -85,7 +106,7 @@ async function openTrim(c) {
   }
   canvas.onclick = toggle;
   const loop = () => {
-    if (trim !== t) return;
+    if (trim !== t || !project) return;
     if (!video.paused && video.currentTime >= t.end) video.pause();
     playing.textContent = video.paused ? "Reproducir" : "Pausar";
     const at = t.want ?? video.currentTime, shown = `${clock(at)}.${Math.floor(at * 10 % 10)}`;
@@ -93,6 +114,7 @@ async function openTrim(c) {
     if (now.textContent !== shown) { now.textContent = shown;
       head.setAttribute("aria-valuemin", from.toFixed(1)); head.setAttribute("aria-valuemax", to.toFixed(1)); head.setAttribute("aria-valuenow", at.toFixed(1)); head.setAttribute("aria-valuetext", shown); }
     if (video.readyState >= 2) paintVertical(t);
+    sync();
     t.frame = requestAnimationFrame(loop);
   };
 
