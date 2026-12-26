@@ -4,7 +4,7 @@ let trim = null;
 
 function closeTrim() {
   if (!trim) return;
-  cancelAnimationFrame(trim.frame); trim.box.remove(); trim.video.hidden = false; trim = null;
+  cancelAnimationFrame(trim.frame); trim.video.removeEventListener("seeked", trim.seeked); trim.box.remove(); trim.video.hidden = false; trim = null;
 }
 
 async function openTrim(c) {
@@ -13,7 +13,7 @@ async function openTrim(c) {
   const from = Math.max(0, c.start - 15), to = Math.min(total, c.end + 15);
   const canvas = h("canvas", { width: 405, height: 720, className: "tall", "aria-label": "Vista previa vertical. Tocá para reproducir o pausar.", role: "img" });
   const note = h("p", { className: "small", role: "status" }, "Preparando el encuadre vertical…");
-  const range = h("div", { className: "range" }), head = h("div", { className: "head" });
+  const range = h("div", { className: "range" }), head = h("div", { className: "head", role: "slider", tabIndex: 0, "aria-label": "Cabezal de reproducción" });
   const talk = project.segments.filter(s => s.end > from && s.start < to).map(s => {
     const a = Math.max(s.start, from), b = Math.min(s.end, to);
     return h("div", { className: "talk", style: `left:${100 * (a - from) / (to - from)}%;width:${100 * (b - a) / (to - from)}%` });
@@ -21,19 +21,31 @@ async function openTrim(c) {
   const t = trim = { clip: c, video, canvas, from, to, start: c.start, end: c.end, framing: null, frame: 0 };
   const handle = (key, label) => {
     const el = h("div", { className: "handle " + key, role: "slider", tabIndex: 0, "aria-label": label });
-    el.addEventListener("pointerdown", e => { e.preventDefault(); el.focus(); el.setPointerCapture(e.pointerId); video.pause(); });
+    el.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); el.focus(); el.setPointerCapture(e.pointerId); video.pause(); });
     el.addEventListener("pointermove", e => { if (!el.hasPointerCapture(e.pointerId)) return;
       const r = track.getBoundingClientRect(); move(key, from + (to - from) * (e.clientX - r.left) / r.width); });
-    el.addEventListener("pointerup", saveSoon);
+    el.addEventListener("pointerup", () => { land(); saveSoon(); });
     el.addEventListener("keydown", e => { const step = { ArrowLeft: -.1, ArrowRight: .1, ArrowDown: -.1, ArrowUp: .1 }[e.key]; if (!step) return;
       e.preventDefault(); video.pause(); move(key, t[key] + step * (e.shiftKey ? 10 : 1)); saveSoon(); });
     return el;
   };
   const handles = { start: handle("start", "Comienzo del short"), end: handle("end", "Final del short") };
   const track = h("div", { className: "track" }, talk, range, head, handles.start, handles.end);
-  const label = h("span", {}), playing = h("button", { onclick: () => toggle() }, "Reproducir");
-  t.box = h("div", { className: "trim" }, canvas, track, h("div", { className: "row" }, playing, label, h("button", { onclick: closeTrim }, "Cerrar")),
-    h("p", { className: "muted small" }, "Arrastrá los bordes amarillos, o usá las flechas del teclado. Las partes claras son donde alguien habla."), note);
+  // Tocar o arrastrar fuera de los bordes mueve solo el cabezal
+  const time = e => { const r = track.getBoundingClientRect(); return Math.min(to, Math.max(from, from + (to - from) * (e.clientX - r.left) / r.width)); };
+  let resume = false;
+  track.addEventListener("pointerdown", e => { if (e.button) return; e.preventDefault(); head.focus({ preventScroll: true }); track.setPointerCapture(e.pointerId);
+    resume = !video.paused; video.pause(); seek(time(e)); });
+  track.addEventListener("pointermove", e => { if (track.hasPointerCapture(e.pointerId)) seek(time(e)); });
+  track.addEventListener("pointerup", () => { const at = t.want ?? video.currentTime; land(); if (resume && at >= t.start && at < t.end) video.play().catch(() => {}); resume = false; });
+  track.addEventListener("pointercancel", () => { land(); resume = false; });
+  head.addEventListener("keydown", e => {
+    if (e.key === " ") { e.preventDefault(); return toggle(); }
+    const step = { ArrowLeft: -.1, ArrowRight: .1, ArrowDown: -.1, ArrowUp: .1 }[e.key]; if (!step) return;
+    e.preventDefault(); video.pause(); seek(Math.min(to, Math.max(from, (t.want ?? video.currentTime) + step * (e.shiftKey ? 10 : 1)))); });
+  const label = h("span", {}), now = h("span", { className: "now" }), playing = h("button", { onclick: () => toggle() }, "Reproducir");
+  t.box = h("div", { className: "trim" }, canvas, track, h("div", { className: "row" }, playing, now, label, h("button", { onclick: closeTrim }, "Cerrar")),
+    h("p", { className: "muted small" }, "Arrastrá los bordes amarillos para recortar y la línea blanca para moverte por el video. También funcionan las flechas del teclado. Las partes claras son donde alguien habla."), note);
 
   let timer = null;
   function saveSoon() {
@@ -43,11 +55,17 @@ async function openTrim(c) {
       catch (err) { toast(err.message); }
     }, 500);
   }
+  // Mientras el video busca un cuadro, guarda el último pedido y lo aplica al terminar
+  function seek(value) { t.want = value; if (!video.seeking) video.currentTime = value; }
+  function land() { if (t.want !== null) video.currentTime = t.want; }
+  t.want = null;
+  t.seeked = () => { if (t.want === null) return; if (Math.abs(video.currentTime - t.want) > .02) video.currentTime = t.want; else t.want = null; };
+  video.addEventListener("seeked", t.seeked);
   function move(key, value) {
     const max = state.max_clip || 40;
     value = key === "start" ? Math.min(Math.max(value, from, t.end - max), t.end - 1) : Math.max(Math.min(value, to, t.start + max), t.start + 1);
     t[key] = Math.round(value * 100) / 100;
-    if (!video.seeking) video.currentTime = t[key];
+    seek(t[key]);
     place();
   }
   function place() {
@@ -57,10 +75,11 @@ async function openTrim(c) {
     for (const k of ["start", "end"]) { const el = handles[k];
       el.setAttribute("aria-valuemin", from.toFixed(1)); el.setAttribute("aria-valuemax", to.toFixed(1));
       el.setAttribute("aria-valuenow", t[k].toFixed(1)); el.setAttribute("aria-valuetext", `${clock(t[k])}, dura ${(t.end - t.start).toFixed(1)} segundos`); }
-    label.textContent = `${clock(t.start)} a ${clock(t.end)}, ${(t.end - t.start).toFixed(1)} s`;
+    label.textContent = `Short: ${clock(t.start)} a ${clock(t.end)}, ${(t.end - t.start).toFixed(1)} s`;
   }
   function toggle() {
     if (!video.paused) return video.pause();
+    land(); t.want = null;
     if (video.currentTime < t.start - .05 || video.currentTime >= t.end - .1) video.currentTime = t.start;
     video.play().catch(() => {});
   }
@@ -69,7 +88,10 @@ async function openTrim(c) {
     if (trim !== t) return;
     if (!video.paused && video.currentTime >= t.end) video.pause();
     playing.textContent = video.paused ? "Reproducir" : "Pausar";
-    head.style.left = Math.min(100, Math.max(0, 100 * (video.currentTime - from) / (to - from))) + "%";
+    const at = t.want ?? video.currentTime, shown = `${clock(at)}.${Math.floor(at * 10 % 10)}`;
+    head.style.left = Math.min(100, Math.max(0, 100 * (at - from) / (to - from))) + "%";
+    if (now.textContent !== shown) { now.textContent = shown;
+      head.setAttribute("aria-valuemin", from.toFixed(1)); head.setAttribute("aria-valuemax", to.toFixed(1)); head.setAttribute("aria-valuenow", at.toFixed(1)); head.setAttribute("aria-valuetext", shown); }
     if (video.readyState >= 2) paintVertical(t);
     t.frame = requestAnimationFrame(loop);
   };
