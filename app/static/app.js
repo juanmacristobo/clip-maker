@@ -131,7 +131,7 @@ async function open(id) {
   // No redibuja mientras estás escribiendo, ni si no cambió nada
   const now = JSON.stringify(project), typing = [...view.querySelectorAll("input:focus:not([type=checkbox]), textarea:focus")].some(x => !x.closest(".player"));
   if (now !== lastDraw && !(typing && project.status === "listo")) { lastDraw = now; draw(); }
-  const busy = project.status === "trabajando" || project.clips.some(c => c.writing || ["en cola", "generando"].includes(c.status));
+  const busy = project.status === "trabajando" || project.clips.some(c => project.listening || c.writing || ["en cola", "generando"].includes(c.status));
   if (busy) timer = setTimeout(() => open(id), 1200);
 }
 const refresh = () => { lastDraw = ""; document.activeElement?.blur(); return open(project.id); };
@@ -195,6 +195,10 @@ function draw() {
   const pending = shown.filter(c => c.status === "propuesto");
   const list = h("section", {},
     p.note ? h("p", { className: "bad small" }, p.note) : null,
+    p.listening ? h("div", {}, h("p", { className: "small" }, "Escuchando las partes sin subtítulos…"), h("progress", p.progress > 0 ? { value: p.progress, max: 1 } : {}))
+      : p.gaps ? h("div", {}, h("p", { className: "small" }, `Hay ${p.gaps} ${p.gaps === 1 ? "parte" : "partes"} del vlog sin subtítulos. Puede ser silencio o música, o diálogo que no se escuchó. Tus correcciones y tus shorts quedan como están.`),
+        h("p", {}, h("button", { onclick: act(async () => { await api(`projects/${p.id}/listen`, {}); await refresh(); }) }, "Volver a escucharlas"))) : null,
+    p.heard >= 0 && !p.listening ? h("p", { className: "muted small" }, p.heard ? `Al volver a escuchar encontré ${p.heard} ${p.heard === 1 ? "frase nueva" : "frases nuevas"}. Revisalas en los momentos donde aparezcan.` : "Volví a escuchar las partes sin subtítulos y no encontré más diálogo.") : null,
     shown.length ? null : h("p", {}, "No quedaron momentos propuestos. Podés buscar de nuevo o agregar uno a mano."),
     shown.map(card),
     shown.some(c => !c.description && !c.writing) && look ? h("p", {}, h("button", { onclick: act(async () => { await api(`projects/${p.id}/write`, {}); await refresh(); }) }, "Escribir los títulos y descripciones que faltan")) : null,
@@ -215,12 +219,15 @@ function draw() {
 
 let restoring = false;
 // Las frases que caen dentro de un corte, para mostrarlas y corregirlas
-const linesIn = (start, end) => project.segments.map((s, i) => [s, i]).filter(([s]) => s.end > start + .2 && s.start < end - .2);
+const linesIn = (start, end) => project.segments.filter(s => s.end > start + .2 && s.start < end - .2);
 const doubtful = s => s.words.some(w => w.p !== undefined && w.p < 0.4);
-const saveLine = (i, after) => act(async e => {
-  const text = e.target.value.trim();
-  if (!text) { e.target.value = project.segments[i].text; throw new Error("El subtítulo no puede quedar vacío."); }
-  await api(`projects/${project.id}/text`, { index: i, text }); project.segments[i].text = text; toast("Subtítulo guardado."); await after?.();
+// Cada frase se reconoce por su comienzo: el número de línea cambia si se suman frases
+const lineAt = start => project.segments.find(s => s.start === start);
+const saveLine = (start, after) => act(async e => {
+  const text = e.target.value.trim(), line = lineAt(start);
+  if (!line) throw new Error("Ese subtítulo cambió. Recargá la página y probá de nuevo.");
+  if (!text) { e.target.value = line.text; throw new Error("El subtítulo no puede quedar vacío."); }
+  await api(`projects/${project.id}/text`, { index: project.segments.indexOf(line), start, text }); line.text = text; toast("Subtítulo guardado."); await after?.();
 });
 
 function makePlayer() {
@@ -256,7 +263,7 @@ function card(c) {
   const check = (key, label) => h("label", { className: "check" },
     h("input", { type: "checkbox", checked: c[key] !== false, disabled: busy, onchange: e => save(() => ({ [key]: e.target.checked }))(e) }), label);
   const lines = linesIn(c.start, c.end);
-  const unsure = lines.filter(([s]) => doubtful(s)).length;
+  const unsure = lines.filter(doubtful).length;
   const make = act(async () => { await api(base + "/make", {}); await refresh(); });
   const box = h("article", { className: "clip" + (selected === c.id ? " active" : "") },
     h("div", { className: "top muted small" }, h("span", {}, `${clock(c.start)} a ${clock(c.end)}, `, length),
@@ -295,8 +302,8 @@ function card(c) {
       h("div", { className: "times" }, time("start", "Empieza (segundo)"), time("end", "Termina (segundo)")),
       check("zoom", "Zooms"), check("cut_silence", "Cortar silencios"), check("show_title", "Mostrar título"), check("mute", "Censurar palabras"), look?.style.end_on ? check("end_card", "Tarjeta final") : null,
       h("p", { className: "muted small" }, "Subtítulos: corregí lo que se haya entendido mal." + (unsure ? " Las frases con borde amarillo tienen palabras que no se escucharon bien." : "")),
-      h("div", { className: "lines" }, lines.map(([s, i]) => h("input", { type: "text", value: s.text, disabled: busy, className: doubtful(s) ? "doubt" : "", "aria-label": `Subtítulo en ${clock(s.start)}`,
-        onchange: saveLine(i) })))));
+      h("div", { className: "lines" }, lines.map(s => h("input", { type: "text", value: s.text, disabled: busy, className: doubtful(s) ? "doubt" : "", "aria-label": `Subtítulo en ${clock(s.start)}`,
+        onchange: saveLine(s.start) })))));
   box.dataset.id = c.id;
   return box;
 }

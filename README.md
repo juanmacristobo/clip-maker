@@ -34,6 +34,9 @@ hashtags para publicarlo.
   pantalla de inicio. Se apaga por short.
 - **Volumen** parejo, al nivel que usan las redes. No agrega música.
 
+La transcripción vuelve a escuchar sola las partes largas que quedaron sin texto. En los vlogs que procesaste antes de
+esta mejora, tocá **Volver a escucharlas**: suma las frases que falten sin cambiar las que ya están.
+
 ## Aprende de tu gusto
 
 Los momentos que aprobás y descartás se guardan en `data/gusto.json`, y los últimos van como ejemplo cuando la IA

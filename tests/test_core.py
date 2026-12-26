@@ -365,3 +365,49 @@ def test_old_video_open_in_a_player(maker):
     with open(store.cfg.output_dir / "uno.mp4"):
         clip, files = make()
         assert clip["status"] == "listo" and {"uno.mp4", "uno (2).mp4"} <= set(files) and clip["leftover"] == "uno.mp4"
+
+
+def test_gaps_between_phrases():
+    from app.transcribe import Word, find_gaps, inside
+    assert find_gaps([(3, 5), (5.5, 9), (20, 22)], 23) == [(0.0, 3), (9, 20)]
+    assert find_gaps([], 10) == [(0.0, 10)] and find_gaps([(0, 10)], 10) == []
+    words = [Word(8.6, 8.95, "vieja"), Word(8.9, 9.4, "nueva"), Word(19.8, 20.3, "vieja")]
+    assert [(w.text, w.start) for w in inside(words, (9, 20))] == [("nueva", 9)]
+
+
+def test_listening_again_only_adds(client, monkeypatch):
+    from app import transcribe
+    store, pid = ready_project(client)
+    lines = [seg(0, 5, "uno dos"), seg(20, 25, "tres cuatro")]
+    store.update(pid, segments=lines, source="no está")
+    base = f"/api/projects/{pid}"
+    assert client.get(base).json()["gaps"] == 2
+    client.post(base + "/text", json={"index": 1, "start": 20, "text": "corregido a mano"})
+    clip = store.add_clip(pid, 10)
+    asked = []
+
+    def fake(wav, model, vocabulary, on_progress, gaps):
+        asked.extend(gaps)
+        return [seg(8, 10, "frase nueva"), seg(21, 23, "se pisa")]
+    monkeypatch.setattr(transcribe, "extract_audio", lambda *a: None)
+    monkeypatch.setattr(transcribe, "transcribe_apart", fake)
+    client.post(base + "/listen", json={})
+    assert client.get(base).json()["listening"]
+    store._listen_again(pid)
+    got = client.get(base).json()
+    assert asked == [(5, 20), (25, 120.0)]
+    assert [s["text"] for s in got["segments"]] == ["uno dos", "frase nueva", "corregido a mano"]
+    assert got["heard"] == 1 and got["gaps"] == 0 and not got["listening"] and got["clips"] == [clip]
+    # La pantalla vieja manda el número de línea anterior: igual corrige la frase correcta
+    client.post(base + "/text", json={"index": 1, "start": 20, "text": "otra vez"})
+    assert [s["text"] for s in store.items[pid]["segments"]] == ["uno dos", "frase nueva", "otra vez"]
+    assert client.post(base + "/text", json={"index": 1, "start": 99, "text": "x"}).status_code == 400
+
+    # Si falla, queda todo como estaba y el botón sigue disponible
+    def fail(*_):
+        raise RuntimeError("sin placa")
+    store.update(pid, heard=None)
+    monkeypatch.setattr(transcribe, "transcribe_apart", fail)
+    store._listen_again(pid)
+    got = client.get(base).json()
+    assert len(got["segments"]) == 3 and "sin placa" in got["note"] and got["gaps"] and got["status"] == "listo"

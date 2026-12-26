@@ -55,6 +55,7 @@ class StyleEdit(BaseModel):
 
 class Text(BaseModel):
     index: int = Field(ge=0)
+    start: float | None = None
     text: str = Field(min_length=1, max_length=1000)
 
 
@@ -185,7 +186,8 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
 
     @app.get("/api/projects/{pid}")
     def get_project(pid: str):
-        return project(pid) | {"muted": store.muted_words(pid), "changed": store.changed(pid), "now": time.time()}
+        return project(pid) | {"muted": store.muted_words(pid), "changed": store.changed(pid),
+                               "gaps": len(store.gaps(pid)) if project(pid).get("heard") is None else 0, "now": time.time()}
 
     @app.post("/api/projects/{pid}/retry")
     def retry(pid: str):
@@ -200,6 +202,12 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
             raise HTTPException(409, "Esperá a que terminen de generarse los shorts.")
         store.update(pid, segments=None)
         store.retry(pid)
+        return {"ok": True}
+
+    @app.post("/api/projects/{pid}/listen")
+    def listen(pid: str):
+        if not ready(pid).get("listening"):
+            store.listen_again(pid)
         return {"ok": True}
 
     @app.post("/api/projects/{pid}/suggest")
@@ -226,9 +234,13 @@ def create_app(cfg: Settings, start_worker: bool = True) -> FastAPI:
 
     @app.post("/api/projects/{pid}/text")
     def edit_text(pid: str, body: Text):
-        if body.index >= len(ready(pid)["segments"]) or not body.text.strip():
+        ready(pid)
+        if not body.text.strip():
             raise HTTPException(400, "No puedo guardar ese texto.")
-        store.edit_text(pid, body.index, body.text)
+        try:
+            store.edit_text(pid, body.index, body.text, body.start)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         return {"ok": True}
 
     @app.post("/api/projects/{pid}/clips")

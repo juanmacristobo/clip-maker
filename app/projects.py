@@ -58,6 +58,7 @@ class Store:
                 project.update(step="En espera", progress=0, times=[])
                 if project["resumed"] > 2:
                     project.update(status="error", error="Se cerró la app antes de terminar. Tocá Reintentar.")
+            project["listening"] = False
             for clip in project["clips"]:
                 clip["writing"] = False
                 if clip["status"] in ("en cola", "generando"):
@@ -245,9 +246,48 @@ class Store:
             transcribe.extract_audio(source, wav)
             found = transcribe.transcribe_apart(wav, self.cfg.whisper_model, self.vocabulary(), progress)
             wav.unlink(missing_ok=True)
-            self.update(pid, segments=found)
+            self.update(pid, segments=found, heard=-1)  # los huecos ya se volvieron a escuchar
         self._urgent()
         self.suggest(pid, project["engine"])
+
+    def gaps(self, pid: str) -> list[tuple[float, float]]:
+        project = self.items[pid]
+        if project["segments"] is None:
+            return []
+        return transcribe.find_gaps([(s["start"], s["end"]) for s in project["segments"]], project["info"]["duration"])
+
+    def listen_again(self, pid: str) -> None:
+        self.update(pid, listening=True, progress=0, note="")
+        self.put(SOON, pid, lambda: self._listen_again(pid))
+
+    def _listen_again(self, pid: str) -> None:
+        """Busca diálogo en las partes sin texto de un vlog ya transcripto. No cambia ninguna frase que ya esté."""
+        project, wav = self.items[pid], self.folder(pid) / "huecos.wav"
+        try:
+            gaps = self.gaps(pid)
+            source = Path(project["source"])
+            found = []
+            if gaps:
+                transcribe.extract_audio(source if source.exists() else self.folder(pid) / "proxy.mp4", wav)
+                found = transcribe.transcribe_apart(wav, self.cfg.whisper_model, self.vocabulary(),
+                                                    lambda p: self.update(pid, persist=False, progress=p), gaps)
+            self.update(pid, heard=self.add_lines(pid, found))
+        except Exception as exc:  # noqa: BLE001 - el vlog sigue sirviendo igual
+            log.exception("No pude volver a escuchar")
+            self.update(pid, note=f"No pude volver a escuchar las partes sin subtítulos. {exc}"[:300])
+        finally:
+            wav.unlink(missing_ok=True)
+            self.update(pid, listening=False)
+
+    def add_lines(self, pid: str, found: list[dict]) -> int:
+        with self.lock:
+            segments = self.items[pid]["segments"]
+            if segments is None:
+                return 0
+            free = [f for f in found if not any(f["start"] < s["end"] - 0.05 and f["end"] > s["start"] + 0.05 for s in segments)]
+            self.items[pid]["segments"] = sorted(segments + free, key=lambda s: s["start"])
+            self.save(self.items[pid])
+            return len(free)
 
     def search_again(self, pid: str, engine: str) -> None:
         self.update(pid, status="trabajando", step="En espera", progress=0)
@@ -380,9 +420,13 @@ class Store:
                 self.frames[key] = render.framing(self.folder(pid) / "proxy.mp4", self.items[pid]["info"], *key[1:])
             return self.frames[key]
 
-    def edit_text(self, pid: str, index: int, text: str) -> None:
+    def edit_text(self, pid: str, index: int, text: str, start: float | None = None) -> None:
         with self.lock:
             segments = self.items[pid]["segments"]
+            if start is not None:  # si se sumaron frases, el número de línea de la pantalla quedó viejo
+                index = next((i for i, s in enumerate(segments) if abs(s["start"] - start) < 0.002), -1)
+            if not 0 <= index < len(segments):
+                raise ValueError("Ese subtítulo cambió. Recargá la página y probá de nuevo.")
             segments[index] = retime(segments[index], text)
             self.save(self.items[pid])
 

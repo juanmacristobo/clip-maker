@@ -14,7 +14,7 @@ async function openTrim(c) {
   const canvas = h("canvas", { width: 405, height: 720, className: "tall", "aria-label": "Vista previa vertical. Tocá para reproducir o pausar.", role: "img" });
   const note = h("p", { className: "small", role: "status" }, "Preparando el encuadre vertical…");
   const range = h("div", { className: "range" }), head = h("div", { className: "head", role: "slider", tabIndex: 0, "aria-label": "Cabezal de reproducción" });
-  const talk = project.segments.filter(s => s.end > from && s.start < to).map(s => {
+  const talk = () => project.segments.filter(s => s.end > from && s.start < to).map(s => {
     const a = Math.max(s.start, from), b = Math.min(s.end, to);
     return h("div", { className: "talk", style: `left:${100 * (a - from) / (to - from)}%;width:${100 * (b - a) / (to - from)}%` });
   });
@@ -30,7 +30,7 @@ async function openTrim(c) {
     return el;
   };
   const handles = { start: handle("start", "Comienzo del short"), end: handle("end", "Final del short") };
-  const track = h("div", { className: "track" }, talk, range, head, handles.start, handles.end);
+  const track = h("div", { className: "track" }, talk(), range, head, handles.start, handles.end);
   // Tocar o arrastrar fuera de los bordes mueve solo el cabezal
   const time = e => { const r = track.getBoundingClientRect(); return Math.min(to, Math.max(from, from + (to - from) * (e.clientX - r.left) / r.width)); };
   let resume = false;
@@ -51,19 +51,23 @@ async function openTrim(c) {
   const subs = h("div", { className: "lines subs", role: "group", "aria-label": "Subtítulos de este corte" }), inputs = new Map();
   const subsTitle = h("p", { className: "small" });
   t.box.querySelector(".row").after(subsTitle, subs);
+  let known = project.segments.length;
   function sync() {
+    if (known !== project.segments.length) {  // se sumaron frases: aparecen también en la línea de tiempo
+      known = project.segments.length; track.querySelectorAll(".talk").forEach(x => x.remove()); track.prepend(...talk());
+    }
     const lines = linesIn(t.start, t.end), current = project.clips.find(x => x.id === c.id), busy = ["en cola", "generando"].includes(current?.status);
     if (current) t.clip = current;  // por si cambió el título en la tarjeta
-    if (lines.length !== inputs.size || lines.some(([, i]) => !inputs.has(i))) {
+    if (lines.length !== inputs.size || lines.some(s => !inputs.has(s.start))) {
       const old = new Map(inputs); inputs.clear();
-      for (const [s, i] of lines) inputs.set(i, old.get(i) || h("input", { type: "text", value: s.text, "aria-label": `Subtítulo en ${clock(s.start)}`,
-        onfocus: () => { if (restoring) return; video.pause(); seek(Math.max(t.start, project.segments[i].start) + .05); },
-        onchange: saveLine(i, async () => { lastDraw = ""; await open(project.id); }) }));
+      for (const s of lines) inputs.set(s.start, old.get(s.start) || h("input", { type: "text", value: s.text, "aria-label": `Subtítulo en ${clock(s.start)}`,
+        onfocus: () => { if (restoring) return; video.pause(); seek(Math.max(t.start, s.start) + .05); },
+        onchange: saveLine(s.start, async () => { lastDraw = ""; await open(project.id); }) }));
       subs.replaceChildren(...inputs.values());
       subsTitle.textContent = lines.length ? "Subtítulos de este corte. Tocá uno para verlo en el video y corregirlo." : "En este corte no se escuchó a nadie hablar.";
     }
     const at = t.want ?? video.currentTime;
-    for (const [s, i] of lines) { const el = inputs.get(i);
+    for (const s of lines) { const el = inputs.get(s.start);
       if (el !== document.activeElement && el.value !== s.text) el.value = s.text;
       el.disabled = busy; el.className = (doubtful(s) ? "doubt" : "") + (at >= s.start && at < s.end ? " on" : ""); }
   }
